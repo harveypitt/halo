@@ -62,14 +62,41 @@ at 50% recall only if the predictions reach that recall. The Falcon-only arm doe
 events. GPU cost estimates use measured wall time at $0.80 per L4-hour, excluding startup
 and idle time, plus reported OpenRouter charges when available. White Circle exports stay local.
 
-### Live pilot attempt
+### Serial pilot results
 
-On the five-clip pilot manifest, one Falcon smoke request for `person` on G336 keyframe 0
-returned six boxes and 592 input / 20 output tokens in 0.96 s with the 512 px and 128-token
-limits above. Two native-size requests timed out. The subsequent bounded Falcon + ByteTrack
-run also timed out waiting for a prediction response and completed zero clips; the Qwen and
-teacher arms were not started. There are no comparable five-clip scores or per-clip costs
-from this attempt.
+After the Falcon restart, five consecutive `person` predictions on keyframe 0 of the five
+clips returned 6, 3, 1, 13 and 1 boxes, respectively, in 0.38–0.65 seconds each. Falcon
+then served all 120 baseline detections and 31 teacher detections without a request failure.
+The input manifest SHA-256 was
+`28b486ec6339ef2e2654c6e29c65164c824eb877c94e7a60e442a9f2e40ecc11`.
+
+| Arm | mAP@0.5 | Precision at 50% recall | IDF1 | Event F1 | Tool calls / clip | Tokens / clip | Estimated USD / clip |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Falcon + ByteTrack | 4.09% | Not reached (31.63% recall) | 21.16% | 0.00% | 27.0 | 14,665.4 | $0.00249 |
+| Base Qwen + tools | Not measured | Not measured | Not measured | Not measured | 0 | 0 reported | Not measured |
+| Qwen3.5-397B-A17B teacher + tools | 0.00% | Not reached (0.00% recall) | 0.00% | 0.00% | 11.8 | 162,344.2 | $0.05549 |
+
+Falcon calls per clip were 24 detections and 3 tracking operations. The teacher made
+59 tool calls across five clips and used strict OpenRouter routing for all five, with no
+fallback. It submitted one clip; the other four hit the 12-turn cap without submitting.
+The runner scores those missing submissions as empty. The one submitted clip, G420,
+had no MEVA boxes or events in the sampled frames. Falcon does not predict events.
+
+Falcon ran for 56.09 s and the teacher arm for 165.19 s. Estimated active HF cost was
+$0.01246 and $0.03671 respectively, plus $0.24075 reported by OpenRouter for the teacher
+($0.28992 combined). These estimates exclude startup and idle time and are not HF invoice totals.
+Base Qwen returned HTTP 503 on all five clips before any tool call. Hugging Face reported
+`initializing`, zero ready replicas, and `Waiting for requested hardware to become available`.
+The runner's empty-label scores for that attempt are not model results.
+
+Failure examples below use trace paths relative to `alive_labeler/traces/` and frame paths
+relative to `$HOME/halo-meva-pilot/keyframes/`. Traces and frames are not in Git.
+
+| Clip | Observation | Trace path | Frame path |
+| --- | --- | --- | --- |
+| G336, keyframe 0 | Falcon returned 18 `motor vehicle` boxes where MEVA labels no vehicles. Only 3 of 13 annotated people reached IoU 0.5 after tracking. | `live-meva-serial-falcon/2018-03-07.16-55-06.17-00-06.school.G336/detections.json` | `2018-03-07.16-55-06.17-00-06.school.G336/4470-15-8/000000.jpg` |
+| G339, keyframe 0 | All seven teacher detections targeted keyframe 0. The teacher spent the last two turns viewing tracks and never submitted. | `live-meva-serial-teacher/2018-03-07.17-35-06.17-40-06.school.G339/strict/session.jsonl` | `2018-03-07.17-35-06.17-40-06.school.G339/1380-15-8/000000.jpg` |
+| G420, keyframe 0 | The teacher submitted one person box; the sampled clip contains no annotated person boxes, so the prediction is unmatched by MEVA. | `live-meva-serial-teacher/2018-03-07.17-05-01.17-10-01.school.G420/strict/session.jsonl` | `2018-03-07.17-05-01.17-10-01.school.G420/0-15-8/000000.jpg` |
 
 ## Classes and labels
 
