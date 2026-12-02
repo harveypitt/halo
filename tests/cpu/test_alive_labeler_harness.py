@@ -285,6 +285,33 @@ def test_pi_rejects_a_one_token_request_before_sending(pi_installed, draft, mode
     assert header["annotationModelRequests"] == [{"turn": 1, "max_completion_tokens": 1, "blocked": True}]
 
 
+def test_procedure_nudges_text_only_turns_within_the_turn_cap(
+    pi_installed, draft, model_server, tmp_path, monkeypatch
+):
+    url, requests, responses = model_server
+    monkeypatch.setenv("ALIVE_LABELER_HARNESS", "procedure")
+    monkeypatch.setenv("ALIVE_LABELER_MAX_TURNS", "4")
+    responses.extend(["A person is visible.", "I'll track.", ("track", {}), "Still reviewing."])
+    output = tmp_path / "nudged"
+    provider = {"require_parameters": True, "enforce_distillable_text": True}
+    assert (
+        run_review(
+            draft, output, url=url, model="mock", mode="custom", provider=provider, send_reasoning_control=False
+        )
+        is None
+    )
+    assert len(requests) == 4
+    assert all(request["provider"] == provider and "reasoning" not in request for request in requests)
+    text = "Continue the procedure: call the next tool."
+    nudge = [{"type": "text", "text": text}]
+    for request in requests[1:3]:
+        assert request["messages"][-1] == {"role": "user", "content": nudge}
+    assert requests[3]["messages"][-1]["role"] == "tool"
+    entries = [json.loads(line) for line in (output / "session.jsonl").read_text().splitlines()]
+    users = [entry["message"]["content"] for entry in entries if entry.get("message", {}).get("role") == "user"]
+    assert users[1:] == [nudge, nudge]
+
+
 def test_pi_aborts_after_first_failed_falcon_request(pi_installed, draft, model_server, tmp_path):
     url, requests, responses = model_server
     responses.extend(["A person is visible.", ("detect", DETECT)])
@@ -341,7 +368,7 @@ def test_pi_tool_cap_and_turn_budget(pi_installed, draft, model_server, tmp_path
 def test_gemini_comparison_replaces_prefill_and_disables_training(model_server, tmp_path, monkeypatch):
     url, requests, responses = model_server
     monkeypatch.setenv("ALIVE_LABELER_API_KEY", "mock")
-    monkeypatch.setenv("ALIVE_LABELER_HARNESS", "procedure")
+    monkeypatch.setenv("ALIVE_LABELER_HARNESS", "loose")
     monkeypatch.setenv("ALIVE_LABELER_MAX_TURNS", "3")
     responses.extend(["There is a person.", ("track", {}), "Review complete."])
     frame = tmp_path / "frame.png"

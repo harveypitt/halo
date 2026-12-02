@@ -79,6 +79,7 @@ def run_review(
     max_tokens=None,
     context_window=None,
     provider=None,
+    send_reasoning_control=True,
     clip_id=None,
     comparison_only=False,
 ):
@@ -120,6 +121,7 @@ def run_review(
         "contextWindow": context_window,
         "maxTokens": max_tokens,
         "provider": provider,
+        "sendReasoningControl": send_reasoning_control,
         "comparisonOnly": comparison_only,
         "system": procedure_prompt(draft.classes, draft.times, clip_id, finish=finish)
         if procedure

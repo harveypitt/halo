@@ -30,6 +30,7 @@ async function main() {
   let outputBudgetError;
   const viewImagePlaceholder = "[Earlier view image omitted.]";
   const comparisonContinuation = "Continue with the next step of the procedure.";
+  const procedureContinuation = "Continue the procedure: call the next tool.";
   const cwd = process.cwd();
   const manager = SessionManager.inMemory(cwd);
   const settings = SettingsManager.inMemory({
@@ -136,7 +137,8 @@ async function main() {
   session.agent.onPayload = (payload) => {
     const request = {
       ...payload,
-      ...(config.provider ? { provider: config.provider, reasoning: { enabled: false } } : {}),
+      ...(config.provider ? { provider: config.provider } : {}),
+      ...(config.provider && config.sendReasoningControl ? { reasoning: { enabled: false } } : {}),
       ...(config.comparisonOnly ? { reasoning: { effort: "low" } } : {}),
     };
     if (turns === 1) {
@@ -173,6 +175,15 @@ async function main() {
     const decision = await finishTurn?.(turn, signal);
     if (turns >= maxTurns || turn.toolResults.some((result) => result.toolName === "submit" && !result.isError)) {
       return { action: "end" };
+    }
+    const { stopReason, content } = turn.message;
+    if (
+      procedure && (stopReason === "stop" || stopReason === "length") &&
+      content.some((part) => part.type === "text" && part.text.trim()) &&
+      content.every((part) => part.type !== "toolCall")
+    ) {
+      await session.steer(procedureContinuation);
+      return { action: "continue" };
     }
     if (turns === 1) return { action: "continue" };
     return decision;

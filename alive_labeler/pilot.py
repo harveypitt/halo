@@ -57,6 +57,7 @@ def review_clip(
     url,
     model,
     provider=None,
+    send_reasoning_control=True,
     clip_id=None,
     allow_fallback=True,
     comparison_only=False,
@@ -78,6 +79,7 @@ def review_clip(
             model=model,
             mode="custom",
             provider=policy,
+            send_reasoning_control=send_reasoning_control,
             clip_id=clip_id,
             comparison_only=comparison_only,
             context_window=context_window,
@@ -128,6 +130,8 @@ def run_pilot(
     detect,
     qwen_url=None,
     qwen_model=QWEN,
+    teacher_model=TEACHER,
+    send_reasoning_control=True,
     qwen_rate=1.0,
     allow_fallback=True,
     router_budget=None,
@@ -136,7 +140,7 @@ def run_pilot(
     data = json.loads(manifest.read_text())
     clips = data["clips"]
     directory.mkdir(parents=True, exist_ok=False)
-    router_model = {"teacher": TEACHER, "gemini": GEMINI}.get(arm)
+    router_model = {"teacher": teacher_model, "gemini": GEMINI}.get(arm)
     if router_model:
         os.environ["ALIVE_LABELER_API_KEY"] = os.environ["INTEL_OPENROUTER_API_KEY"]
     if arm != "falcon":
@@ -173,6 +177,7 @@ def run_pilot(
                 url=url,
                 model=model,
                 provider=STRICT if arm == "teacher" else None,
+                send_reasoning_control=send_reasoning_control,
                 clip_id=clip["id"],
                 allow_fallback=allow_fallback,
                 comparison_only=arm == "gemini",
@@ -230,6 +235,10 @@ def main():
     parser.add_argument("--falcon-url", required=True)
     parser.add_argument("--qwen-url")
     parser.add_argument("--qwen-model", default=QWEN)
+    parser.add_argument("--teacher-model", default=TEACHER, help="OpenRouter model for the teacher arm")
+    parser.add_argument(
+        "--omit-reasoning-control", action="store_true", help="Do not send reasoning control to a non-reasoning model"
+    )
     parser.add_argument("--qwen-rate", type=float, default=1.0, help="Qwen endpoint USD per hour")
     parser.add_argument("--context-window", type=int, help="Context limit if /models does not advertise it")
     parser.add_argument("--strict-teacher", action="store_true", help="Do not fall back to non-distillable routing")
@@ -251,6 +260,8 @@ def main():
         detect=detect,
         qwen_url=args.qwen_url,
         qwen_model=args.qwen_model,
+        teacher_model=args.teacher_model,
+        send_reasoning_control=not args.omit_reasoning_control,
         qwen_rate=args.qwen_rate,
         allow_fallback=not args.strict_teacher,
         router_budget=args.router_budget,
