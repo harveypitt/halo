@@ -9,6 +9,7 @@ from zipfile import ZipFile
 import pytest
 from PIL import Image
 
+from alive_labeler.budget import check_router_budget, openrouter_cost
 from alive_labeler.coco_export import export_coco
 from alive_labeler.eval import evaluate
 from alive_labeler.falcon import Detection, FalconRequestError, falcon_detector, run_falcon
@@ -19,6 +20,25 @@ from alive_labeler.raw_qwen import completion, decode_boxes, mean_best_iou, pred
 
 BOX = [0.1, 0.1, 0.3, 0.3]
 OTHER = [0.5, 0.5, 0.8, 0.8]
+
+
+def test_gemini_native_coordinates_reorder_to_xyxy():
+    rows = [{"label": "person", "box_2d": [100, 200, 350, 700]}, {"label": "person", "box_2d": [20, 3, 10, 90]}]
+    tracks, invalid, missing = decode_boxes(json.dumps(rows), [3], {"person"}, box_format="gemini")
+    assert (invalid, missing) == (1, [])
+    assert tracks[0]["boxes"] == [{"frame": 3, "box": [0.2, 0.1, 0.7, 0.35]}]
+
+
+def test_openrouter_budget_includes_byok_upstream_and_projects_remaining_cost():
+    assert openrouter_cost({"cost": 0.01, "is_byok": True, "cost_details": {"upstream_inference_cost": 0.2}}) == (
+        pytest.approx(0.21)
+    )
+    assert openrouter_cost({"cost": 0.4, "cost_details": {"upstream_inference_cost": 0.3}}) == 0.4
+    check_router_budget([0.21], 5, 2)
+    with pytest.raises(RuntimeError, match="projects"):
+        check_router_budget([0.21], 5, 1)
+    with pytest.raises(RuntimeError, match="valid cost"):
+        check_router_budget([openrouter_cost({"cost": 0, "is_byok": True})], 5, 1)
 
 
 def test_native_grounding_keeps_frame_indices_and_rejects_invalid_rows():

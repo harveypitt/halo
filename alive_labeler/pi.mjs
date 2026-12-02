@@ -27,6 +27,7 @@ async function main() {
   let omittedViewImageIds = [];
   const contextOmissions = [];
   const viewImagePlaceholder = "[Earlier view image omitted.]";
+  const comparisonContinuation = "Continue with the next step of the procedure.";
   const cwd = process.cwd();
   const manager = SessionManager.inMemory(cwd);
   const settings = SettingsManager.inMemory({
@@ -134,10 +135,14 @@ async function main() {
     const request = {
       ...payload,
       ...(config.provider ? { provider: config.provider, reasoning: { enabled: false } } : {}),
+      ...(config.comparisonOnly ? { reasoning: { effort: "low" } } : {}),
     };
     if (turns === 1) {
       delete request.tools;
       delete request.tool_choice;
+    }
+    if (config.comparisonOnly && request.messages.at(-1)?.role === "assistant") {
+      request.messages = [...request.messages, { role: "user", content: comparisonContinuation }];
     }
     return request;
   };
@@ -165,6 +170,11 @@ async function main() {
     entries[0].annotationTools = config.tools;
     entries[0].annotationHarness = config.harness;
     entries[0].annotationMaxTokens = config.maxTokens;
+    if (config.comparisonOnly) {
+      entries[0].annotationTracePurpose = "comparison_only";
+      entries[0].annotationTrainingEligible = false;
+      entries[0].annotationAssistantPrefillReplacement = comparisonContinuation;
+    }
     if (config.latestViewOnly) {
       entries[0].annotationViewContext = {
         keyframeMaxPixels: config.keyframeMaxPixels,

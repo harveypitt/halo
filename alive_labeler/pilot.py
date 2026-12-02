@@ -5,6 +5,7 @@ from collections import Counter
 from pathlib import Path
 from time import monotonic
 
+from alive_labeler.budget import check_router_budget
 from alive_labeler.draft import Draft
 from alive_labeler.eval import evaluate
 from alive_labeler.export import selected_trace, white_circle_row
@@ -13,6 +14,7 @@ from alive_labeler.review import harness_mode, run_review
 
 QWEN = "Qwen/Qwen3-VL-4B-Instruct"
 TEACHER = "qwen/qwen3.5-397b-a17b"
+GEMINI = "google/gemini-4-neon"
 OPENROUTER = "https://openrouter.ai/api/v1"
 STRICT = {"require_parameters": True, "enforce_distillable_text": True, "max_price": {"prompt": 1, "completion": 3}}
 
@@ -46,7 +48,18 @@ def no_teacher_route(messages):
 
 
 def review_clip(
-    frames, times, classes, detect, output, *, url, model, provider=None, clip_id=None, allow_fallback=True
+    frames,
+    times,
+    classes,
+    detect,
+    output,
+    *,
+    url,
+    model,
+    provider=None,
+    clip_id=None,
+    allow_fallback=True,
+    comparison_only=False,
 ):
     detections = []
 
@@ -57,11 +70,23 @@ def review_clip(
 
     def review(directory, policy):
         draft = Draft(frames, times, classes, record_detection)
-        result = run_review(draft, directory, url=url, model=model, mode="custom", provider=policy, clip_id=clip_id)
+        result = run_review(
+            draft,
+            directory,
+            url=url,
+            model=model,
+            mode="custom",
+            provider=policy,
+            clip_id=clip_id,
+            comparison_only=comparison_only,
+        )
         trace = directory / "session.jsonl"
         messages = [e["message"] for e in selected_trace(trace) if e["type"] == "message"]
-        write_json(directory / "white-circle.json", white_circle_row(trace))
-        if policy:
+        if not comparison_only:
+            write_json(directory / "white-circle.json", white_circle_row(trace))
+        if comparison_only:
+            write_json(directory / "trace-metadata.json", {"purpose": "comparison_only", "training_eligible": False})
+        elif policy:
             write_json(
                 directory / "trace-metadata.json",
                 {"training_eligible": policy.get("enforce_distillable_text", False), "provider_routing": policy},
@@ -70,7 +95,7 @@ def review_clip(
 
     directory = output / "strict" if provider else output
     labels, messages = review(directory, provider)
-    training_eligible = True if provider else None
+    training_eligible = False if comparison_only else (True if provider else None)
     if provider and labels is None and no_teacher_route(messages):
         training_eligible = False
         if allow_fallback:
@@ -93,12 +118,25 @@ def review_clip(
     return prediction
 
 
-def run_pilot(manifest, directory, *, arm, detect, qwen_url=None, qwen_model=QWEN, qwen_rate=1.0, allow_fallback=True):
+def run_pilot(
+    manifest,
+    directory,
+    *,
+    arm,
+    detect,
+    qwen_url=None,
+    qwen_model=QWEN,
+    qwen_rate=1.0,
+    allow_fallback=True,
+    router_budget=None,
+):
     data = json.loads(manifest.read_text())
     clips = data["clips"]
     directory.mkdir(parents=True, exist_ok=False)
-    if arm == "teacher":
+    router_model = {"teacher": TEACHER, "gemini": GEMINI}.get(arm)
+    if router_model:
         os.environ["ALIVE_LABELER_API_KEY"] = os.environ["INTEL_OPENROUTER_API_KEY"]
+    check_router_budget([], len(clips), router_budget)
     classes = data["classes"]
 
     def run(clip):
@@ -119,7 +157,7 @@ def run_pilot(manifest, directory, *, arm, detect, qwen_url=None, qwen_model=QWE
             write_json(output / "detections.json", detection_log)
         else:
             times = [f["time_s"] for f in clip["frames"]]
-            url, model = (OPENROUTER, TEACHER) if arm == "teacher" else (qwen_url, qwen_model)
+            url, model = (OPENROUTER, router_model) if router_model else (qwen_url, qwen_model)
             result = review_clip(
                 frames,
                 times,
@@ -131,6 +169,7 @@ def run_pilot(manifest, directory, *, arm, detect, qwen_url=None, qwen_model=QWE
                 provider=STRICT if arm == "teacher" else None,
                 clip_id=clip["id"],
                 allow_fallback=allow_fallback,
+                comparison_only=arm == "gemini",
             )
         result["elapsed_s"] = monotonic() - start
         write_json(output / "prediction.json", result)
@@ -142,14 +181,19 @@ def run_pilot(manifest, directory, *, arm, detect, qwen_url=None, qwen_model=QWE
         return clip["id"], result
 
     started = monotonic()
-    results = dict(run(clip) for clip in clips)
+    results = {}
+    for clip in clips:
+        clip_id, result = run(clip)
+        results[clip_id] = result
+        if router_budget is not None:
+            check_router_budget([r["router_cost_usd"] for r in results.values()], len(clips), router_budget)
     wall_s = monotonic() - started
     summary = evaluate(manifest, None, 0.5, 0, reviewed=lambda clip, _: results[clip], stationary_ignore=True)
-    router_cost = usage_total([r["router_cost_usd"] for r in results.values()]) if arm == "teacher" else 0.0
+    router_cost = usage_total([r["router_cost_usd"] for r in results.values()]) if router_model else 0.0
     gpu_cost = wall_s * (0.8 + (qwen_rate if arm == "qwen" else 0)) / 3600
     summary.update(
         arm=arm,
-        model={"qwen": qwen_model, "teacher": TEACHER}.get(arm),
+        model=qwen_model if arm == "qwen" else router_model,
         harness=harness_mode() if arm != "falcon" else None,
         max_turns=int(os.environ.get("ALIVE_LABELER_MAX_TURNS", "12")) if arm != "falcon" else None,
         valid_submissions=sum(p["submitted"] for p in results.values()) if arm != "falcon" else None,
@@ -160,13 +204,19 @@ def run_pilot(manifest, directory, *, arm, detect, qwen_url=None, qwen_model=QWE
         estimated_cost_per_clip_usd=(router_cost + gpu_cost) / len(results) if router_cost is not None else None,
         no_submission_clips=[clip for clip, p in results.items() if p.get("submitted") is False],
     )
+    if arm == "gemini":
+        summary.update(
+            purpose="comparison_only",
+            training_eligible=False,
+            router_cost_per_clip_usd=router_cost / len(results) if router_cost is not None else None,
+        )
     write_json(directory / "metrics.json", summary)
     return summary
 
 
 def main():
     parser = argparse.ArgumentParser(description="Run one arm of the five-clip MEVA pilot")
-    parser.add_argument("--arm", required=True, choices=("falcon", "qwen", "teacher"))
+    parser.add_argument("--arm", required=True, choices=("falcon", "qwen", "teacher", "gemini"))
     parser.add_argument("--data", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--falcon-url", required=True)
@@ -174,9 +224,14 @@ def main():
     parser.add_argument("--qwen-model", default=QWEN)
     parser.add_argument("--qwen-rate", type=float, default=1.0, help="Qwen endpoint USD per hour")
     parser.add_argument("--strict-teacher", action="store_true", help="Do not fall back to non-distillable routing")
+    parser.add_argument(
+        "--router-budget", type=float, help="Stop when projected OpenRouter spend exceeds this USD amount"
+    )
     args = parser.parse_args()
     if args.arm == "qwen" and not args.qwen_url:
         parser.error("--qwen-url is required for the qwen arm")
+    if args.router_budget is not None and args.arm not in ("teacher", "gemini"):
+        parser.error("--router-budget requires an OpenRouter arm")
     detect = falcon_detector(
         args.falcon_url, api_key=os.environ["ALIVE_LABELER_FALCON_API_KEY"], image_size=512, max_tokens=128
     )
@@ -189,6 +244,7 @@ def main():
         qwen_model=args.qwen_model,
         qwen_rate=args.qwen_rate,
         allow_fallback=not args.strict_teacher,
+        router_budget=args.router_budget,
     )
 
 

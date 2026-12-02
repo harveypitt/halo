@@ -73,6 +73,8 @@ def tool_specs(header):
 
 def halo_row(session, *, turn=None):
     entries = selected_trace(session)
+    if entries[0].get("annotationTrainingEligible") is False:
+        raise ValueError("comparison-only sessions are not training-eligible")
     context = entries[0].get("annotationViewContext")
     if context is not None and turn is None:
         raise ValueError("windowed sessions require a target --turn to replay the model's image context")

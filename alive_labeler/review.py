@@ -49,7 +49,19 @@ def harness_mode():
     return mode
 
 
-def run_review(draft, output, *, url, model, mode, max_tokens=None, context_window=32768, provider=None, clip_id=None):
+def run_review(
+    draft,
+    output,
+    *,
+    url,
+    model,
+    mode,
+    max_tokens=None,
+    context_window=32768,
+    provider=None,
+    clip_id=None,
+    comparison_only=False,
+):
     harness = harness_mode()
     procedure = harness == "procedure"
     finish = os.environ.get("ALIVE_LABELER_PROCEDURE_FINISH", "standalone") if procedure else "standalone"
@@ -84,6 +96,7 @@ def run_review(draft, output, *, url, model, mode, max_tokens=None, context_wind
         "contextWindow": context_window,
         "maxTokens": max_tokens,
         "provider": provider,
+        "comparisonOnly": comparison_only,
         "system": procedure_prompt(draft.classes, draft.times, clip_id, finish=finish)
         if procedure
         else (SYSTEM if harness == "guided" else LOOSE),

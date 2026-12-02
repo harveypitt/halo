@@ -313,6 +313,29 @@ def test_pi_tool_cap_and_turn_budget(pi_installed, draft, model_server, tmp_path
         assert ("next" in budget) == (mode == "guided")
 
 
+def test_gemini_comparison_replaces_prefill_and_disables_training(model_server, tmp_path, monkeypatch):
+    url, requests, responses = model_server
+    monkeypatch.setenv("ALIVE_LABELER_API_KEY", "mock")
+    monkeypatch.setenv("ALIVE_LABELER_HARNESS", "procedure")
+    monkeypatch.setenv("ALIVE_LABELER_MAX_TURNS", "3")
+    responses.extend(["There is a person.", ("track", {}), "Review complete."])
+    frame = tmp_path / "frame.png"
+    Image.new("RGB", (32, 32)).save(frame)
+    draft = Draft([frame], [0], CLASSES, None)
+    output = tmp_path / "comparison"
+    run_review(draft, output, url=url, model="mock", mode="custom", comparison_only=True)
+    assert all("provider" not in request and request["reasoning"] == {"effort": "low"} for request in requests)
+    assert [message["role"] for message in requests[1]["messages"]][-2:] == ["assistant", "user"]
+    assert requests[2]["messages"][-1]["role"] == "tool"
+    session = output / "session.jsonl"
+    header = json.loads(session.read_text().splitlines()[0])
+    assert header["annotationTracePurpose"] == "comparison_only"
+    assert header["annotationTrainingEligible"] is False
+    assert header["annotationAssistantPrefillReplacement"] == requests[1]["messages"][-1]["content"]
+    with pytest.raises(ValueError, match="not training-eligible"):
+        halo_row(session)
+
+
 def test_procedure_accepts_full_grid_and_exposes_compact_context(
     pi_installed, draft, model_server, tmp_path, monkeypatch
 ):
