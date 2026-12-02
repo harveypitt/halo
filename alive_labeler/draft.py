@@ -342,7 +342,7 @@ class Draft:
             for key, items in groups.items()
         ]
 
-    def output(self):
+    def output(self, *, dropped_events=None):
         state = self.state
         tracks = self._tracks(state)
         validate_tracks(tracks, len(self.frames), self.classes)
@@ -356,6 +356,8 @@ class Draft:
             raise InvalidCall("summary must be 20 words or fewer")
         events = state["events"]
         check(events, array(EVENT))
+        kept = []
+        track_frames = {track["id"]: {box["frame"] for box in track["boxes"]} for track in tracks}
         for event in events:
             start, end = event["start_s"], event["end_s"]
             if not self.times[0] <= start <= end <= self.times[-1]:
@@ -363,14 +365,21 @@ class Draft:
             actors, evidence = event["actor_track_ids"], event["evidence_frames"]
             if len(set(actors)) != len(actors) or evidence != sorted(set(evidence)):
                 raise InvalidCall("event actors and evidence must be unique; order evidence by frame")
-            for frame in evidence:
-                self._frame(frame)
-                if not start <= self.times[frame] <= end:
-                    raise InvalidCall("event evidence is outside its time span")
-            for actor in actors:
-                if not set(evidence) & {item["frame"] for item in self._members(state, actor)}:
-                    raise InvalidCall("each event actor needs a track observation on an evidence frame")
-        return deepcopy({"schema_version": 1, "tracks": tracks, "scene_analysis": scene, "events": events})
+            reason = None
+            if any(frame >= len(self.times) or not start <= self.times[frame] <= end for frame in evidence):
+                reason = "event evidence is outside its time span"
+            elif any(not track_frames.get(actor, set()).intersection(evidence) for actor in actors):
+                reason = "each event actor needs a track observation on an evidence frame"
+            if reason is None:
+                kept.append(event)
+            elif dropped_events is None:
+                raise InvalidCall(reason)
+            else:
+                dropped_events.append({"event": deepcopy(event), "reason": reason})
+        result = {"schema_version": 1, "tracks": tracks, "scene_analysis": scene, "events": kept}
+        if state.get("dropped_events"):
+            result["dropped_events"] = state["dropped_events"]
+        return deepcopy(result)
 
     def falcon_peak_counts(self):
         by_frame = Counter(
@@ -429,9 +438,16 @@ class Draft:
                 image = self.crops(self.frames, self._members(self.state, args["track"]))
             return {"image": image_block(image), "view": args}
         if name in ("validate", "submit"):
-            output = self.output()
-            self.submitted = name == "submit"
-            return output if self.submitted else {"valid": True}
+            dropped_events = []
+            output = self.output(dropped_events=dropped_events)
+            if name == "validate":
+                return {"valid": True, **({"would_drop_events": dropped_events} if dropped_events else {})}
+            if dropped_events:
+                self.state["events"] = deepcopy(output["events"])
+                self.state["dropped_events"] = dropped_events
+                output["dropped_events"] = deepcopy(dropped_events)
+            self.submitted = True
+            return output
 
         state = deepcopy(self.state)
         if name == "detect":

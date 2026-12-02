@@ -35,21 +35,26 @@ def _observations(tracks_by_clip):
     return by_class
 
 
-def _ranked_matches(truth, predictions, stationary):
+def _match_observations(truth, predictions):
     by_frame = defaultdict(dict)
     for frame, track, item in truth:
         by_frame[frame][track] = item["box"]
-    ranked = []
     for frame, prediction_id, item in sorted(predictions, key=lambda row: -row[2].get("score", 1.0)):
         candidates = by_frame[frame]
         overlap, track = max(((iou(item["box"], box), track) for track, box in candidates.items()), default=(0, None))
-        matched = overlap >= IOU_THRESHOLD
-        if matched:
+        if overlap >= IOU_THRESHOLD:
             del candidates[track]
-        elif prediction_id in stationary:
-            continue
-        ranked.append((item.get("score", 1.0), int(matched)))
-    return ranked
+            yield frame, prediction_id, item, track
+        else:
+            yield frame, prediction_id, item, None
+
+
+def _ranked_matches(truth, predictions, stationary):
+    return [
+        (item.get("score", 1.0), int(track is not None))
+        for _, prediction_id, item, track in _match_observations(truth, predictions)
+        if track is not None or prediction_id not in stationary
+    ]
 
 
 def _curve(ranked):

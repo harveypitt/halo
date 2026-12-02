@@ -39,7 +39,7 @@ DESCRIPTIONS = {
     "track": "Link existing accepted boxes with ByteTrack. Does not fill missing frames.",
     "set_scene": "Replace the clip's scene analysis.",
     "set_events": "Replace the clip's MEVA events. Use an empty list when no event is visible.",
-    "validate": "Check whether the current draft can be submitted.",
+    "validate": "Check whether the current draft can be submitted and preview any events with inconsistent evidence.",
     "submit": "Validate and submit the current draft and end the review.",
 }
 QWEN_KEYFRAME_MAX_PIXELS = 1280 * 32 * 32

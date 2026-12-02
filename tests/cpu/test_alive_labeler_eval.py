@@ -14,7 +14,7 @@ from alive_labeler.coco_export import export_coco
 from alive_labeler.eval import evaluate
 from alive_labeler.falcon import Detection, FalconRequestError, falcon_detector, run_falcon
 from alive_labeler.metrics import score, score_events, track_motion
-from alive_labeler.meva import extract_keyframes, load_events, load_tracks, video_dimensions
+from alive_labeler.meva import activity_anchor, extract_keyframes, load_events, load_tracks, video_dimensions
 from alive_labeler.pilot import no_teacher_route, review_usage
 from alive_labeler.raw_qwen import completion, decode_boxes, mean_best_iou, predict_clip
 
@@ -125,6 +125,16 @@ def track(identifier, *frames, label="person", box=BOX, confidence=1.0):
         "class": label,
         "boxes": [{"frame": frame, "box": box, "score": confidence} for frame in frames],
     }
+
+
+def test_activity_anchor_centers_earliest_supported_event(tmp_path):
+    path = tmp_path / "activities.yml"
+    path.write_text(
+        "- {act: {act2: {person_rides_bicycle: 1}, timespan: [{tsr0: [90, 110]}]}}\n"
+        "- {act: {act2: {person_rides_bicycle: 1}, timespan: [{tsr0: [50, 58]}]}}\n"
+        "- {act: {act2: {unsupported: 1}, timespan: [{tsr0: [1, 4]}]}}\n"
+    )
+    assert activity_anchor(path, stride=15, count=4) == 31
 
 
 def test_kpf_keeps_track_ids_clips_boxes_and_remaps_frames(tmp_path):

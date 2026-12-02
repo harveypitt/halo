@@ -9,6 +9,7 @@ from threading import Thread
 import pytest
 from PIL import Image
 
+from alive_labeler.correction import apply_ops, assess_fix, recall_by_height
 from alive_labeler.draft import TOOLS, Draft, InvalidCall
 from alive_labeler.eval import reviewed_prediction
 from alive_labeler.export import halo_row, white_circle_row
@@ -51,6 +52,72 @@ def draft(tmp_path):
         return {8: [item for items in frames for item in items]} if any(frames) else {}
 
     return Draft(frames, [0, 0.5], CLASSES, detect, tracker)
+
+
+def test_submit_drops_only_events_with_inconsistent_evidence(draft):
+    draft.call("detect", DETECT, procedure=True)
+    draft.call("set_scene", {"scene_analysis": SCENE})
+    event = {
+        "type": "person_rides_bicycle",
+        "start_s": 0,
+        "end_s": 0.5,
+        "actor_track_ids": ["1"],
+        "evidence_frames": [0],
+    }
+    missing_actor = {**event, "evidence_frames": [1]}
+    bad_span = {**event, "end_s": 1}
+    draft.call("set_events", {"events": [missing_actor, bad_span, event]})
+    with pytest.raises(InvalidCall, match="event span"):
+        draft.call("submit", {})
+    assert not draft.submitted
+    assert draft.state["events"] == [missing_actor, bad_span, event]
+    draft.call("set_events", {"events": [missing_actor, event]})
+    preview = draft.call("validate", {})
+    assert preview["valid"]
+    assert draft.state["events"] == [missing_actor, event]
+    result = draft.call("submit", {})
+    assert draft.submitted
+    assert result["events"] == [event]
+    assert len(result["tracks"]) == 2
+    assert result["dropped_events"] == [
+        {"event": missing_actor, "reason": "each event actor needs a track observation on an evidence frame"}
+    ]
+    assert preview["would_drop_events"] == result["dropped_events"]
+    assert draft.output() == result
+
+
+def test_fixed_frame_corrections_are_native_and_atomic(draft):
+    draft.call("detect", DETECT, procedure=True)
+    original = dict(draft.state["observations"]["1"])
+    ops = [
+        {"op": "fix_box", "id": "1", "box_2d": [200, 100, 800, 300]},
+        {"op": "add", "class": "bike", "box_2d": [200, 500, 800, 700]},
+        {"op": "reject", "id": "2"},
+    ]
+    with pytest.raises(ValueError, match="from this frame"):
+        apply_ops(draft, 1, ops, "gemini")
+    assert draft.state["observations"]["1"] == original
+    apply_ops(draft, 0, ops, "gemini")
+    corrected = draft.state["observations"]
+    assert corrected["1"]["track"] == original["track"]
+    assert corrected["1"]["box"] == [0.1, 0.2, 0.3, 0.8]
+    assert corrected["2"]["status"] == "rejected"
+    assert corrected["3"]["box"] == OTHER
+    truth = [{"id": "gt", "class": "person", "boxes": [{"frame": 0, "box": corrected["1"]["box"]}]}]
+    result = assess_fix(original, corrected["1"], truth)
+    assert result == {"truth_id": "gt", "before_iou": pytest.approx(2 / 3), "after_iou": 1, "outcome": "improved"}
+
+
+def test_size_recall_counts_each_prediction_at_most_once():
+    small = {"id": "small", "class": "person", "boxes": [{"frame": 0, "box": [0, 0, 0.2, 0.39]}]}
+    medium = {"id": "medium", "class": "person", "boxes": [{"frame": 0, "box": [0, 0, 0.2, 0.41]}]}
+    clips = [{"id": "clip", "height": 100, "tracks": [small, medium]}]
+    assert recall_by_height(clips, {"clip": [medium]}, CLASSES) == {
+        "overall": 0.5,
+        "<40": 0,
+        "40–<100": 1,
+        "≥100": None,
+    }
 
 
 def test_draft_edits_are_atomic_and_track_repairs_are_validated(draft):

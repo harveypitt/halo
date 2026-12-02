@@ -28,9 +28,13 @@ def grounding_prompt(classes, frame_count, *, box_format="qwen"):
     )
 
 
-def decode_boxes(content, frames, classes, *, box_format="qwen"):
+def decode_json(content):
     fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", content.strip(), flags=re.DOTALL)
-    rows = json.loads(fenced[1] if fenced else content)
+    return json.loads(fenced[1] if fenced else content)
+
+
+def decode_boxes(content, frames, classes, *, box_format="qwen"):
+    rows = decode_json(content)
     if not isinstance(rows, list):
         raise ValueError("expected a JSON list")
     groups = [{"frame": frames[0], "detections": rows}] if len(frames) == 1 else rows
@@ -89,17 +93,19 @@ def mean_best_iou(clips, predictions):
     return total / count if count else None
 
 
-def completion(url, key, model, content, *, comparison_only=False):
+def completion(url, key, model, content, *, comparison_only=False, provider=None, max_tokens=8192):
     body = {
         "model": model,
         "messages": [{"role": "user", "content": content}],
         "temperature": 0,
-        "max_tokens": 8192,
+        "max_tokens": max_tokens,
         "stream": True,
         "stream_options": {"include_usage": True},
     }
     if comparison_only:
         body["reasoning"] = {"effort": "low"}
+    if provider:
+        body.update(provider=provider, reasoning={"enabled": False})
     request = Request(
         f"{url.rstrip('/')}/chat/completions",
         data=json.dumps(body).encode(),

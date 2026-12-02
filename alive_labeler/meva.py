@@ -29,7 +29,7 @@ KPF_CLASSES = {"person": "person", "vehicle": "vehicle", "bicycle": "bike"}
 @dataclass(frozen=True)
 class Source:
     id: str
-    first_frame: int
+    first_frame: int | None = None
 
     @property
     def key(self) -> str:
@@ -73,7 +73,7 @@ def video_stream(video: Path) -> dict:
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=width,height,avg_frame_rate",
+            "stream=width,height,avg_frame_rate,nb_frames",
             "-of",
             "json",
             video,
@@ -184,7 +184,20 @@ def load_events(path: Path, source_frames: range) -> list[dict]:
     return events
 
 
-def prepare_pilot(output: Path, stride: int = 15, count: int = 8) -> Path:
+def activity_anchor(path: Path, stride: int, count: int) -> int:
+    windows = [
+        span["tsr0"]
+        for row in _packets(path, "act")
+        if max(row["act2"], key=row["act2"].get) in ACTIVITIES
+        for span in row["timespan"]
+    ]
+    if not windows:
+        return 0
+    start, end = min(windows)
+    return max(0, (start + end - stride * (count - 1)) // 2)
+
+
+def prepare_pilot(output: Path, stride: int = 15, count: int = 8, *, sources=PILOT) -> Path:
     if stride < 1 or count < 1:
         raise ValueError("stride and keyframe count must be positive")
     dataset = {
@@ -198,7 +211,7 @@ def prepare_pilot(output: Path, stride: int = 15, count: int = 8) -> Path:
         "classes": CLASSES,
         "clips": [],
     }
-    for clip in PILOT:
+    for clip in sources:
         cache = output / "sources" / clip.id
         urls = {
             "video": f"{VIDEOS}/{clip.key}.r13.avi",
@@ -214,9 +227,14 @@ def prepare_pilot(output: Path, stride: int = 15, count: int = 8) -> Path:
         stream = video_stream(video)
         width, height = stream["width"], stream["height"]
         fps = Fraction(stream["avg_frame_rate"])
-        indices = range(clip.first_frame, clip.first_frame + stride * count, stride)
-        dest = output / "keyframes" / clip.id / f"{clip.first_frame}-{stride}-{count}"
-        frames = extract_keyframes(video, dest, clip.first_frame, stride, count)
+        first = clip.first_frame
+        if first is None:
+            first = activity_anchor(activities, stride, count)
+            if stream.get("nb_frames", "").isdigit():
+                first = min(first, max(0, int(stream["nb_frames"]) - 1 - stride * (count - 1)))
+        indices = range(first, first + stride * count, stride)
+        dest = output / "keyframes" / clip.id / f"{first}-{stride}-{count}"
+        frames = extract_keyframes(video, dest, first, stride, count)
         dataset["clips"].append(
             {
                 "id": clip.id,
@@ -227,7 +245,7 @@ def prepare_pilot(output: Path, stride: int = 15, count: int = 8) -> Path:
                     {
                         "file": path.relative_to(output).as_posix(),
                         "source_frame": frame,
-                        "time_s": float((frame - clip.first_frame) / fps),
+                        "time_s": float((frame - first) / fps),
                     }
                     for frame, path in zip(indices, frames, strict=True)
                 ],
@@ -245,8 +263,15 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--stride", type=int, default=15)
     parser.add_argument("--keyframes", type=int, default=8)
+    parser.add_argument("--source-list", type=Path, help="Text file with one MEVA KF1 source ID per line")
     args = parser.parse_args()
-    print(prepare_pilot(args.output, args.stride, args.keyframes))  # noqa: T201
+    sources = PILOT
+    if args.source_list:
+        ids = args.source_list.read_text().split()
+        if not ids or len(set(ids)) != len(ids):
+            parser.error("--source-list must contain unique MEVA KF1 source IDs")
+        sources = tuple(Source(clip) for clip in ids)
+    print(prepare_pilot(args.output, args.stride, args.keyframes, sources=sources))  # noqa: T201
 
 
 if __name__ == "__main__":

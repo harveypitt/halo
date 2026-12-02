@@ -13,7 +13,7 @@ from alive_labeler.falcon import falcon_detector, run_falcon
 from alive_labeler.review import OutputBudgetError, harness_mode, model_context_window, run_review
 
 QWEN = "Qwen/Qwen3-VL-4B-Instruct"
-TEACHER = "qwen/qwen3.5-397b-a17b"
+TEACHER = "qwen/qwen3.8-27b"
 GEMINI = "google/gemini-4-neon"
 OPENROUTER = "https://openrouter.ai/api/v1"
 STRICT = {"require_parameters": True, "enforce_distillable_text": True, "max_price": {"prompt": 1, "completion": 3}}
@@ -59,7 +59,7 @@ def review_clip(
     provider=None,
     send_reasoning_control=True,
     clip_id=None,
-    allow_fallback=True,
+    allow_fallback=False,
     comparison_only=False,
     context_window=None,
 ):
@@ -140,7 +140,7 @@ def run_pilot(
     teacher_model=TEACHER,
     send_reasoning_control=True,
     qwen_rate=1.0,
-    allow_fallback=True,
+    allow_fallback=False,
     router_budget=None,
     context_window=None,
 ):
@@ -248,7 +248,10 @@ def main():
     )
     parser.add_argument("--qwen-rate", type=float, default=1.0, help="Qwen endpoint USD per hour")
     parser.add_argument("--context-window", type=int, help="Context limit if /models does not advertise it")
-    parser.add_argument("--strict-teacher", action="store_true", help="Do not fall back to non-distillable routing")
+    parser.add_argument(
+        "--strict-teacher", action="store_true", default=True, help="Require distillable routing (default)"
+    )
+    parser.add_argument("--allow-teacher-fallback", action="store_false", dest="strict_teacher")
     parser.add_argument(
         "--router-budget", type=float, help="Stop when projected OpenRouter spend exceeds this USD amount"
     )

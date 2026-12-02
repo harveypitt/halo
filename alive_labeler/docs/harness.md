@@ -43,8 +43,9 @@ The cap defaults to 12 model turns. Invalid calls use a turn. An unsuccessful ru
 trace and exits without writing a label set. Keep traces and footage outside Git.
 
 Run the three live arms on the same manifest with the existing Falcon and Qwen endpoints.
-The teacher arm runs `qwen/qwen3.5-397b-a17b` on OpenRouter using
-`INTEL_OPENROUTER_API_KEY` and requests a distillable route first.
+The teacher arm defaults to strict distillable routing for `qwen/qwen3.8-27b`
+on OpenRouter using `INTEL_OPENROUTER_API_KEY`. Non-distillable fallback
+requires explicit `--allow-teacher-fallback`.
 
 ```bash
 for arm in falcon qwen teacher; do
@@ -505,6 +506,90 @@ The runs are under `alive_labeler/traces/meva-tiled-*/`. They cost $1.33304
 in OpenRouter usage plus about $0.34 in estimated GPU time. Gemini remains
 comparison only; its per-clip cost is OpenRouter usage. The teacher's
 per-clip cost also includes estimated Falcon time.
+
+#### Fixed-draft correction and G336 tiling
+
+The correction test gives both models the same Falcon + ByteTrack draft from
+`live-meva-serial-falcon`. It sends a numbered overlay and box list in one
+request per annotated keyframe, for 32 requests per model. G420 has no
+annotated keyframes and stays unchanged. The only edits are native-coordinate
+`fix_box`, `add`, and `reject`; there are no scene, event, or submission calls.
+For each fix, compare both versions against the same-class truth box with the
+highest IoU on either side, provided that IoU reaches 0.5. Save each pair and its
+outcome in `metrics.json`. The Gemini responses are comparison only.
+
+| Fixed-draft arm | MEVA recall | <40 px | 40 to <100 px | ≥100 px |
+| --- | ---: | ---: | ---: | ---: |
+| Falcon + ByteTrack, before edits | 31.63% | 14/93 | 11/16 | 43/106 |
+| Strict Qwen3.8 27B, after edits | 27.91% | 11/93 | 12/16 | 37/106 |
+| Gemini Neon, after edits | 43.72% | 14/93 | 14/16 | 66/106 |
+
+| Model | Fix / add / reject | Improved | Worsened | Unchanged | Unmatched | Mean IoU, before → after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Strict Qwen3.8 27B | 327 / 29 / 2 | 21 | 43 | 0 | 263 | 0.6689 → 0.5638 |
+| Gemini Neon | 27 / 76 / 11 | 12 | 2 | 0 | 13 | 0.4172 → 0.8294 |
+
+Gemini gained 26 matches, including 23 more large people. Qwen lost eight
+matches overall. On G329 keyframe 3, observation 4 fell from 0.8192 to 0.0149
+under Qwen; Gemini also worsened the same box, but retained a match at 0.5936.
+On G421 keyframe 4, Gemini moved observation 50 from 0.2645 to 0.9430.
+The models edited different subsets, so the IoU means are not a paired model
+comparison. One Qwen response was rejected atomically because a fix lacked
+an observation ID. Gemini returned valid edits for all 32 keyframes.
+
+The scored replay directories are `alive_labeler/traces/meva-fixed-correction-qwen-replay/`
+and `alive_labeler/traces/meva-fixed-correction-gemini-replay/`. Each
+`metrics.json` includes the per-fix IoUs; the original provider responses are
+in the corresponding `-scored` directories. Replay strips an outer JSON
+fence without issuing another request. The 64 calls cost $0.80235, including
+Gemini's upstream BYOK charges; tiling added about $0.02 in modeled GPU time.
+
+On submission, the host drops an event if its evidence falls outside its
+time span or an actor has no accepted track observation on an evidence
+frame. The tool result, trace snapshot, and labels record each dropped event
+and its reason. `validate` previews the drops without changing the draft.
+Other validation errors still prevent submission.
+
+G336 tiling used `person` and `bicycle` on all eight keyframes, with full-frame
+512 px thumbnails as the untiled control. Native tiled detection improved
+small-box recall **before tracking**, from **14/93 (15.05%)** to **18/93
+(19.35%)**. After the same score cutoff of 0.5 and ByteTrack, recall fell from
+**14/93 (15.05%)** to **9/93 (9.68%)**. Neither arm matched any of the eight
+bikes. The 16 untiled calls took 8.29 s in total (0.48 s median); the 64 tile
+calls took 75.42 s (1.07 s median). Full local wall time, including crop and
+tracking work, was 8.66 s versus 87.61 s. Runs were serial.
+
+#### Staged MEVA KF1 training-trace run
+
+The local source list is `$HOME/halo-meva-training-150/sources.txt`. It contains
+150 unique clip IDs from the pinned KF1 index, excluding all five pilot and
+all 20 hand-label clips. A seeded sample across site and view groups gives 75
+interior and 75 exterior clips, 25 cameras, and seven collection dates. Site
+counts: 25 admin, 50 bus, 25 hospital, 50 school. Source start times run from
+10:00 to 17:35. This is clip-disjoint, not a camera or site holdout.
+The stats are in `$HOME/halo-meva-training-150/stats.json`. Selection sorted
+the eligible KF1 index, shuffled each site/view group with seed 27, then
+cycled through sorted groups to draw 150 visible-light clips.
+
+After approval, prepare eight keyframes around the earliest supported
+activity (or start at frame zero for clips without one) and run strict 27B
+with the same 8,192-output, legacy-edit procedure as the bake-off:
+
+```bash
+python -m alive_labeler.meva --output "$HOME/halo-meva-training-150" \
+  --source-list "$HOME/halo-meva-training-150/sources.txt"
+ALIVE_LABELER_HARNESS=procedure ALIVE_LABELER_PROCEDURE_MAX_TOKENS=8192 \
+  ALIVE_LABELER_PROCEDURE_FINISH=edit ALIVE_LABELER_MAX_TURNS=12 \
+  python -m alive_labeler.pilot --arm teacher --strict-teacher --router-budget 5 \
+  --data "$HOME/halo-meva-training-150/clips.json" \
+  --output alive_labeler/traces/meva-kf1-train-qwen3.8-27b-150 --falcon-url "$FALCON_URL"
+```
+
+The two 27B bake-off repeats project **$2.64 OpenRouter + $2.79 Falcon
+compute = $5.43** for 150 clips; budgeting **$8** allows for different clip
+density. This excludes idle endpoint time, downloads, and any later training.
+Selection used metadata only. No training videos were downloaded and no
+trace generation was started.
 
 ## Classes and labels
 
