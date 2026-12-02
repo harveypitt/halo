@@ -73,7 +73,7 @@ The input manifest SHA-256 was
 | Arm | mAP@0.5 | Precision at 50% recall | IDF1 | Event F1 | Tool calls / clip | Tokens / clip | Estimated USD / clip |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
 | Falcon + ByteTrack | 4.09% | Not reached (31.63% recall) | 21.16% | 0.00% | 27.0 | 14,665.4 | $0.00249 |
-| Base Qwen + tools | Not measured | Not measured | Not measured | Not measured | 0 | 0 reported | Not measured |
+| Base Qwen + tools | 0.00% | Not reached (0.00% recall) | 0.00% | 0.00% | 37.6 | 254,883 | $0.03184 |
 | Qwen3.5-397B-A17B teacher + tools | 0.00% | Not reached (0.00% recall) | 0.00% | 0.00% | 11.8 | 162,344.2 | $0.05549 |
 
 Falcon calls per clip were 24 detections and 3 tracking operations. The teacher made
@@ -85,9 +85,32 @@ had no MEVA boxes or events in the sampled frames. Falcon does not predict event
 Falcon ran for 56.09 s and the teacher arm for 165.19 s. Estimated active HF cost was
 $0.01246 and $0.03671 respectively, plus $0.24075 reported by OpenRouter for the teacher
 ($0.28992 combined). These estimates exclude startup and idle time and are not HF invoice totals.
-Base Qwen returned HTTP 503 on all five clips before any tool call. Hugging Face reported
-`initializing`, zero ready replicas, and `Waiting for requested hardware to become available`.
-The runner's empty-label scores for that attempt are not model results.
+The base Qwen row is the A10G rerun after the earlier HTTP 503 attempt. It used the same
+manifest and unchanged harness, ran all five clips in 318.39 s, and made no valid submission.
+The cost uses the [published AWS rates](https://huggingface.co/docs/inference-endpoints/en/pricing)
+of $1.00/hour for Qwen's A10G and $0.80/hour for Falcon's L4, applied to run wall time
+($0.15919 total). The runner's raw cost field assumes two L4s and is not used for this row.
+
+#### Base Qwen turns
+
+Each row lists the 12 assistant turns in order. `D`, `E`, `T` and `V` mean detect, edit,
+track and view. A multiplier within a turn means the model emitted several calls together;
+`×N turns` means the turn pattern repeated. Traces are at
+`alive_labeler/traces/live-meva-serial-qwen-a10g/<clip-id>/session.jsonl`.
+
+| Clip | Turns | What prevented submission |
+| --- | --- | --- |
+| G336 | `D×103 → D → E (×10 turns)` | All 103 first-turn calls failed; turn 2 made the only Falcon request. All ten edits failed on malformed JSON or missing `ops`. |
+| G339 | `D×6 → E+T → E (×10 turns)` | No detection reached Falcon; all eleven edits failed on malformed JSON or missing `ops`. |
+| G329 | `(D×6 → E → T) ×4 cycles` | Pi blocked all 24 detect calls. The edits referenced unknown observations, and the four successful tracking calls had no boxes to link. |
+| G421 | `D (×12 turns)` | All detections ran on frame 0; the final eight used the identical prompt. Twelve observations remained pending. |
+| G420 | `D → E → T → V (×9 turns)` | All nine views supplied both a frame and a track and were rejected. |
+
+Of 188 tool results, 20 succeeded, including 14 Falcon detections, all on frame 0.
+Of the 168 errors, 133 were blocked by the one-call rule, 22 were malformed JSON or
+missing arguments, 4 referenced unknown observations, and 9 gave invalid view selectors.
+No clip set a scene or called `validate` or `submit`. The teacher never hit the one-call
+guard; its main failure was spending the budget on successful tool calls without finalizing.
 
 Failure examples below use trace paths relative to `alive_labeler/traces/` and frame paths
 relative to `$HOME/halo-meva-pilot/keyframes/`. Traces and frames are not in Git.
