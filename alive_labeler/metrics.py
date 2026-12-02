@@ -103,3 +103,24 @@ def score(truth, predictions, classes, recall_target):
         "precision_at_matched_recall": _best_precision_at_recall(_curve(pooled), positives, recall_target),
         "idf1": 2 * idtp / (positives + len(pooled)) if positives or pooled else None,
     }
+
+
+def score_events(truth, predictions):
+    actual, inferred = set(), set()
+    for clip, events in truth.items():
+        evidence = {frame for event in events for frame in event["evidence_frames"]}
+        actual.update((clip, event["type"], frame) for event in events for frame in event["evidence_frames"])
+        inferred.update(
+            (clip, event["type"], frame)
+            for event in predictions.get(clip, ())
+            for frame in event["evidence_frames"]
+            if frame in evidence
+        )
+    hits = len(actual & inferred)
+    return {
+        "annotated_labels": len(actual),
+        "predicted_labels": len(inferred),
+        "precision": hits / len(inferred) if inferred else None,
+        "recall": hits / len(actual) if actual else None,
+        "f1": 2 * hits / (len(inferred) + len(actual)) if inferred or actual else None,
+    }

@@ -8,8 +8,8 @@ import pytest
 
 from alive_labeler.eval import evaluate
 from alive_labeler.falcon import Detection, falcon_detector, run_falcon
-from alive_labeler.metrics import score
-from alive_labeler.meva import extract_keyframes, load_tracks, video_dimensions
+from alive_labeler.metrics import score, score_events
+from alive_labeler.meva import extract_keyframes, load_events, load_tracks, video_dimensions
 
 BOX = [0.1, 0.1, 0.3, 0.3]
 OTHER = [0.5, 0.5, 0.8, 0.8]
@@ -97,6 +97,37 @@ def test_equal_confidences_form_one_recall_operating_point():
     predictions = {"a": [track("tp", 0), track("fp", 0, box=OTHER)]}
     result = score(truth, predictions, ["person"], 1.0)
     assert result["map_at_0_5"] == result["precision_at_matched_recall"] == 0.5
+
+
+def test_event_scoring_ignores_unannotated_frames_and_keeps_gaps(tmp_path):
+    activities = tmp_path / "activities.yml"
+    activities.write_text(
+        "- {act: {id2: 123, act2: {person_rides_bicycle: 1}, "
+        "timespan: [{tsr0: [10, 11]}, {tsr0: [14, 15]}], actors: [{id1: 456}]}}\n"
+        "- {act: {id2: 789, act2: {person_rides_bicycle: 1}, "
+        "timespan: [{tsr0: [50, 60]}], actors: [{id1: 456}]}}\n"
+    )
+    events = load_events(activities, range(10, 16, 2))
+    assert events == [
+        {
+            "id": "123",
+            "type": "person_rides_bicycle",
+            "source_windows": [[10, 11], [14, 15]],
+            "actor_track_ids": ["456"],
+            "evidence_frames": [0, 2],
+        }
+    ]
+    predictions = [
+        {"type": events[0]["type"], "evidence_frames": [0, 1]},
+        {"type": "person_puts_down_object", "evidence_frames": [1, 2]},
+    ]
+    assert score_events({"clip": events}, {"clip": predictions}) == {
+        "annotated_labels": 2,
+        "predicted_labels": 2,
+        "precision": 0.5,
+        "recall": 0.5,
+        "f1": 0.5,
+    }
 
 
 def test_falcon_normalizes_wire_boxes_and_keeps_unknown_usage(monkeypatch, tmp_path):

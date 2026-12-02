@@ -1,154 +1,244 @@
+import base64
 import io
 import json
-import unittest
+import shutil
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from threading import Thread
 
 import pytest
+from PIL import Image
 
-from alive_labeler.harness import LabelingAgent, LabelingError, ModelTurn, ToolCall
+from alive_labeler.draft import TOOLS, Draft, InvalidCall
+from alive_labeler.eval import reviewed_prediction
+from alive_labeler.export import halo_row, white_circle_row
+from alive_labeler.falcon import Detection
+from alive_labeler.review import SYSTEM, run_review
+from alive_labeler.taxonomy import ACTIVITIES, class_catalog
 
 BOX = [0.1, 0.2, 0.4, 0.8]
-FALSE_POSITIVE = [0.5, 0.2, 0.7, 0.8]
-CLASSES = {"person": "A visible human."}
+OTHER = [0.5, 0.2, 0.7, 0.8]
+CLASSES = {"person": "A visible human.", "bike": "A bicycle."}
+SCENE = {
+    "title": "Person — near gate",
+    "summary": "One person stands near the gate.",
+    "level": 1,
+    "level_reason": "Routine standing",
+    "who": "One person",
+    "where": "Near gate",
+    "what": "00:00 standing",
+    "image_quality": "observe",
+    "image_conditions": "Daylight",
+    "status_at_end": "still on scene",
+    "next_action": "none",
+    "detector_notes": "Rejected a false positive",
+}
 
 
-def read_events(trace):
-    return [json.loads(line) for line in trace.getvalue().splitlines()]
+@pytest.fixture
+def draft(tmp_path):
+    frames = [tmp_path / f"{index}.png" for index in range(2)]
+    for path in frames:
+        Image.new("RGB", (96, 96), "blue").save(path)
+
+    def detect(_path, text):
+        assert text == "pedestrian"
+        return Detection([{"box": BOX}, {"box": OTHER}])
+
+    def tracker(frames):
+        return {8: [item for items in frames for item in items]} if any(frames) else {}
+
+    return Draft(frames, [0, 0.5], CLASSES, detect, tracker)
 
 
-def replay(*steps):
-    turns = iter(steps)
+def test_draft_edits_are_atomic_and_track_repairs_are_validated(draft):
+    call = draft.call
+    call("detect", {"frame": 0, "prompt": {"class": "person", "text": "pedestrian"}})
+    with pytest.raises(InvalidCall, match="unknown observation"):
+        call("edit", {"ops": [{"op": "accept", "id": "1"}, {"op": "reject", "id": "9"}]})
+    assert draft.state["observations"]["1"]["status"] == "pending"
+    call(
+        "edit",
+        {
+            "ops": [
+                {"op": "accept", "id": "1"},
+                {"op": "reject", "id": "2"},
+                {"op": "add", "frame": 1, "class": "bike", "box": BOX},
+                {"op": "relabel", "id": "3", "class": "person"},
+                {"op": "fix_box", "id": "3", "box": OTHER},
+                {"op": "set_scene", "scene_analysis": SCENE},
+            ]
+        },
+    )
+    state = call("track", {})["draft"]
+    assert [state["observations"][identifier]["track"] for identifier in ("1", "3")] == ["byte:person:8"] * 2
+    state = call("edit", {"ops": [{"op": "split", "track": "byte:person:8", "frame": 1}]})["draft"]
+    call("edit", {"ops": [{"op": "merge", "track": state["observations"]["3"]["track"], "into": "byte:person:8"}]})
+    event = {
+        "type": "person_rides_bicycle",
+        "start_s": 0,
+        "end_s": 0.5,
+        "actor_track_ids": ["byte:person:8"],
+        "evidence_frames": [1],
+    }
+    with pytest.raises(InvalidCall):
+        call("edit", {"ops": [{"op": "set_events", "events": [{**event, "type": "loitering"}]}]})
+    call("edit", {"ops": [{"op": "set_events", "events": [event]}]})
+    assert call("validate", {}) == {"valid": True}
+    result = call("submit", {})
+    assert result["tracks"] == [
+        {"id": "byte:person:8", "class": "person", "boxes": [{"frame": 0, "box": BOX}, {"frame": 1, "box": OTHER}]}
+    ]
+    assert result["events"] == [event]
+    assert result["scene_analysis"] == SCENE
 
-    def step(_messages, _schemas, _seed):
-        name, args = next(turns)
-        return ModelTurn(call=ToolCall(name, args))
 
-    return step
-
-
-def skip(*_args):
-    raise AssertionError("unexpected backend call")
+def test_tracker_cannot_create_boxes_and_backend_failure_preserves_state(draft):
+    draft.call("edit", {"ops": [{"op": "add", "frame": 0, "class": "person", "box": BOX}]})
+    draft.tracker = lambda _frames: {1: [{"id": "forged"}]}
+    with pytest.raises(RuntimeError, match="unknown or duplicate"):
+        draft.call("track", {})
+    assert draft.state["observations"]["1"]["track"] == "1"
 
 
-class LabelingAgentTest(unittest.TestCase):
-    def test_reviews_candidates_tracks_only_accepted_and_logs_events(self):
-        trace = io.StringIO()
-        output = {
-            "tracks": [{"id": "1", "class": "person", "boxes": [{"frame": 0, "box": BOX, "score": 0.9}]}],
-            "description": "A person stands on the far left.",
-        }
-        scripted = replay(
-            ("detect", {"frame": 0, "class": "person", "text_prompt": "pedestrian"}),
-            ("view", {"frame": 0, "box": FALSE_POSITIVE}),
-            ("track", {"candidate_ids": ["d0"]}),
-            ("submit_labels", output),
-        )
+def test_class_modes_and_taxonomy():
+    catalog = class_catalog("coco")
+    assert len(catalog) == 80
+    assert (catalog["1"], catalog["90"]) == ("person", "toothbrush")
+    assert class_catalog("custom", {"drone": "Visible rotors"}) == {"drone": "Visible rotors"}
+    with pytest.raises(ValueError, match="definitions"):
+        class_catalog("custom", {"drone": ""})
+    assert len(ACTIVITIES) == len(set(ACTIVITIES)) == 37
 
-        def step(messages, schemas, seed):
-            self.assertEqual(seed, 42)
-            self.assertEqual(set(schemas), {"detect", "view", "track", "submit_labels"})
-            images = [part["image"] for part in messages[1]["content"] if part["type"] == "image"]
-            self.assertEqual(images, [{"clip_id": "pilot", "frame": n} for n in range(2)])
-            if messages[-1].get("name") == "view":
-                self.assertEqual(
-                    messages[-1]["content"],
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="overlays need FFmpeg")
+def test_views_render_without_changing_source_or_draft(draft):
+    source = draft.frames[0].read_bytes()
+    draft.call("edit", {"ops": [{"op": "add", "frame": 0, "class": "person", "box": BOX}]})
+    revision = draft.state["revision"]
+    frame = draft.call("view", {"frame": 0})["image"]
+    crop = draft.call("view", {"track": "1"})["image"]
+    with Image.open(io.BytesIO(base64.b64decode(frame["data"]))) as image:
+        assert image.size == (96, 96)
+        assert image.getpixel((10, 20)) != (0, 0, 255)
+    with Image.open(io.BytesIO(base64.b64decode(crop["data"]))) as image:
+        assert image.size == (160, 160)
+        assert image.getpixel((0, 0)) == (0, 0, 255)
+    assert draft.frames[0].read_bytes() == source
+    assert draft.state["revision"] == revision
+
+
+@pytest.fixture
+def model_server():
+    calls, responses = [], []
+
+    class ModelHandler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            number = len(calls)
+            calls.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            name, args = responses[number] if number < len(responses) else ("validate", {})
+            chunk = {
+                "id": f"response-{number}",
+                "object": "chat.completion.chunk",
+                "created": 1,
+                "model": "mock",
+                "choices": [
                     {
-                        "type": "image",
-                        "image": {
-                            "clip_id": "pilot",
-                            "frame": 0,
-                            "box": FALSE_POSITIVE,
+                        "index": 0,
+                        "finish_reason": "tool_calls",
+                        "delta": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": f"call-{number}",
+                                    "type": "function",
+                                    "function": {"name": name, "arguments": json.dumps(args)},
+                                }
+                            ],
                         },
-                    },
-                )
-            turn = scripted(messages, schemas, seed)
-            return ModelTurn(turn.call, model="test-model", provider="mock", input_tokens=12, cost_usd=0.01)
-
-        def detect(clip_id, frame, prompt):
-            self.assertEqual((clip_id, frame, prompt), ("pilot", 0, "pedestrian"))
-            return [{"box": BOX, "score": 0.9}, {"box": FALSE_POSITIVE, "score": 0.7}]
-
-        def track(candidates):
-            self.assertEqual(
-                candidates,
-                [
-                    {"id": "d0", "class": "person", "frame": 0, "box": BOX, "score": 0.9},
+                    }
                 ],
-            )
-            return output["tracks"]
+            }
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode())
 
-        labels = LabelingAgent(step, detect, track).run("pilot", 2, CLASSES, "test-model", 42, trace)
-        self.assertEqual(labels, output)
-        events = read_events(trace)
-        self.assertEqual([event["seq"] for event in events], list(range(14)))
-        self.assertEqual(len({event["run_id"] for event in events}), 1)
-        self.assertEqual(events[1]["data"]["cost_usd"], 0.01)
-        self.assertEqual(events[1]["data"]["input_tokens"], 12)
-        self.assertEqual(events[-1]["data"], {"status": "ok", "labels": output})
+    with HTTPServer(("127.0.0.1", 0), ModelHandler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/v1", calls, responses
+        finally:
+            server.shutdown()
+            thread.join()
 
-    def test_retries_invalid_requests_without_invoking_backends(self):
-        trace = io.StringIO()
-        output = {"tracks": [], "description": "No people are visible."}
-        agent = LabelingAgent(
-            replay(
-                ("shell", {}),
-                ("detect", {"frame": 2, "class": "person", "text_prompt": "person"}),
-                ("detect", {"frame": 0, "class": "animal", "text_prompt": "dog"}),
-                ("view", {"frame": 0, "box": [0.9, 0.6, 0.1, 0.1]}),
-                ("track", {"candidate_ids": ["unknown"]}),
-                ("submit_labels", output),
+
+@pytest.fixture
+def pi_installed(monkeypatch):
+    root = Path(__file__).resolve().parents[2]
+    if not shutil.which("node") or not (root / "alive_labeler/node_modules/@earendil-works/pi-coding-agent").exists():
+        pytest.skip("install Pi with npm ci --prefix alive_labeler")
+    monkeypatch.setenv("ALIVE_LABELER_API_KEY", "mock")
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="overlays need FFmpeg")
+def test_pi_session_images_tool_allowlist_and_exports(pi_installed, draft, model_server, tmp_path):
+    url, requests, responses = model_server
+    responses.extend(
+        [
+            ("detect", {"frame": 0, "prompt": {"class": "person", "text": "pedestrian"}}),
+            ("view", {"frame": 0}),
+            (
+                "edit",
+                {
+                    "ops": [
+                        {"op": "accept", "id": "1"},
+                        {"op": "reject", "id": "2"},
+                        {"op": "set_scene", "scene_analysis": SCENE},
+                    ]
+                },
             ),
-            skip,
-            skip,
-        )
-        self.assertEqual(agent.run("pilot", 1, CLASSES, "test-model", 0, trace), output)
-        failures = [
-            event["data"]["result"]["error"]
-            for event in read_events(trace)
-            if event["kind"] == "tool_result" and "error" in event["data"]["result"]
+            ("submit", {}),
         ]
-        self.assertEqual(failures, ["invalid_tool_call"] * 5)
+    )
+    output = tmp_path / "run"
+    assert run_review(draft, output, url=url, model="mock", mode="custom")["tracks"][0]["boxes"][0]["box"] == BOX
+    assert len(requests) == 4
+    assert requests[0]["messages"][0] == {"role": "system", "content": SYSTEM}
+    assert {item["function"]["name"] for item in requests[0]["tools"]} == TOOLS.keys()
+    assert [part["type"] for part in requests[0]["messages"][1]["content"]].count("image_url") == 2
+    tool, synthetic = requests[2]["messages"][-2:]
+    assert tool["role"] == "tool" and tool["tool_call_id"] == "call-1"
+    assert synthetic["role"] == "user" and synthetic["content"][-1]["type"] == "image_url"
+    session = output / "session.jsonl"
+    entries = [json.loads(line) for line in session.read_text().splitlines()]
+    tool_entry = next(entry for entry in entries if entry.get("message", {}).get("toolName") == "detect")
+    snapshot = json.loads((output / "snapshots" / f"{tool_entry['id']}.json").read_text())
+    assert snapshot["revision"] == 1
+    assert snapshot["observations"]["1"]["status"] == "pending"
+    row = halo_row(session)
+    messages = json.loads(row["conversation"])
+    assert [part["type"] for part in messages[1]["content"]] == ["text", "image", "image"]
+    view = next(i for i, message in enumerate(messages) if message.get("name") == "view")
+    assert messages[view + 1]["content"][-1]["image"] == synthetic["content"][-1]["image_url"]["url"]
+    assert json.loads(white_circle_row(session)["final_answer"])["scene_analysis"] == SCENE
+    assert "data:image" not in json.dumps(white_circle_row(session))
+    (output / "labels.json").write_text(white_circle_row(session)["final_answer"])
+    scored = reviewed_prediction(output, CLASSES)
+    assert scored["tool_calls"] == {"detect": 1, "view": 1, "edit": 1, "submit": 1}
+    assert scored["scene_analysis"] == SCENE
 
-    def test_rejects_duplicates_and_never_returns_partial_labels(self):
-        trace = io.StringIO()
-        output = {
-            "tracks": [{"id": "1", "class": "person", "boxes": [{"frame": 0, "box": BOX}] * 2}],
-            "description": "A person stands in place.",
-        }
-        agent = LabelingAgent(replay(("submit_labels", output)), skip, skip, max_turns=1)
-        with self.assertRaises(LabelingError):
-            agent.run("pilot", 1, CLASSES, "test-model", 0, trace)
-        self.assertEqual(read_events(trace)[-1]["data"], {"status": "failed", "reason": "turn_limit"})
 
-    def test_tracker_cannot_fabricate_a_frame(self):
-        trace = io.StringIO()
-        agent = LabelingAgent(
-            replay(
-                ("detect", {"frame": 0, "class": "person", "text_prompt": "person"}),
-                ("track", {"candidate_ids": ["d0"]}),
-            ),
-            lambda *_: [{"box": BOX}],
-            lambda _: [{"id": "1", "class": "person", "boxes": [{"frame": 1, "box": BOX}]}],
-            max_turns=2,
-        )
-        with self.assertRaises(ValueError):
-            agent.run("pilot", 2, CLASSES, "test-model", 0, trace)
-        self.assertEqual(read_events(trace)[-2]["data"]["result"], {"error": "backend_error"})
-
-    def test_backend_exceptions_are_classified_without_logging_the_message(self):
-        trace = io.StringIO()
-
-        def detect(*_):
-            raise ValueError("provider debug details")
-
-        agent = LabelingAgent(
-            replay(("detect", {"frame": 0, "class": "person", "text_prompt": "pedestrian"})),
-            detect,
-            skip,
-        )
-        with self.assertRaises(ValueError):
-            agent.run("pilot", 1, CLASSES, "test-model", 0, trace)
-        self.assertNotIn("provider debug details", trace.getvalue())
-        self.assertEqual(read_events(trace)[-1]["data"], {"status": "failed", "reason": "backend_error"})
+def test_pi_stops_at_host_turn_cap(pi_installed, draft, model_server, tmp_path, monkeypatch):
+    url, requests, _ = model_server
+    monkeypatch.setenv("ALIVE_LABELER_MAX_TURNS", "2")
+    assert run_review(draft, tmp_path / "capped", url=url, model="mock", mode="custom") is None
+    assert len(requests) == 2
 
 
 if __name__ == "__main__":

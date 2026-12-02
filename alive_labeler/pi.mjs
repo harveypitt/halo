@@ -1,0 +1,116 @@
+import { createInterface } from "node:readline";
+import { writeFileSync } from "node:fs";
+import {
+  createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
+} from "@earendil-works/pi-coding-agent";
+
+const input = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
+async function receive() {
+  const line = await input.next();
+  if (line.done) throw new Error("Python bridge closed");
+  return JSON.parse(line.value);
+}
+async function rpc(method, data) {
+  process.stdout.write(JSON.stringify({ method, ...data }) + "\n");
+  return receive();
+}
+
+async function main() {
+  const config = await receive();
+  const maxTurns = Number(process.env.ALIVE_LABELER_MAX_TURNS ?? "12");
+  if (!Number.isSafeInteger(maxTurns) || maxTurns < 1) throw new Error("invalid turn limit");
+  const cwd = process.cwd();
+  const manager = SessionManager.inMemory(cwd);
+  const settings = SettingsManager.inMemory({
+    compaction: { enabled: false }, retry: { enabled: false, provider: { maxRetries: 0 } },
+    cacheWarming: "off", codemode: { mode: "off" },
+  });
+  const runtime = await ModelRuntime.create({
+    modelsPath: null, allowModelNetwork: false, refreshOnCreate: false,
+    credentials: { async read() {}, async list() { return []; } },
+  });
+  runtime.registerProvider("alive-labeler", {
+    api: "openai-completions", baseUrl: config.url, apiKey: "ALIVE_LABELER_API_KEY",
+    models: [{
+      id: config.model, name: config.model, input: ["text", "image"], reasoning: false,
+      contextWindow: config.contextWindow, maxTokens: config.maxTokens,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    }],
+  });
+  const loader = new DefaultResourceLoader({
+    cwd, agentDir: cwd, settingsManager: settings, systemPrompt: config.system,
+    noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
+    disabledBuiltinExtensions: ["mcp"],
+    extensionFactories: [(pi) => {
+      pi.on("before_agent_start", () => ({ systemPrompt: config.system }));
+      pi.on("message_end", (event) => {
+        if (event.message.role === "assistant" && event.message.errorMessage) {
+          return { ...event.message, errorMessage: "Model request failed" };
+        }
+      });
+      pi.on("tool_call", (event, ctx) => {
+        const assistant = ctx.sessionManager.getLeafEntry()?.message;
+        if (assistant?.content.filter((part) => part.type === "toolCall").length !== 1) {
+          return { block: true, reason: "Call exactly one annotation tool per turn." };
+        }
+      });
+      pi.on("turn_end", async (event) => {
+        const result = await rpc("snapshot", { ids: [event.messageEntryId, ...event.toolResultEntryIds] });
+        if (!result.ok) throw new Error("Snapshot failed");
+      });
+    }],
+  });
+  await loader.reload();
+  const { session } = await createAgentSession({
+    cwd, agentDir: cwd, resourceLoader: loader, modelRuntime: runtime,
+    model: runtime.getModel("alive-labeler", config.model), thinkingLevel: "off",
+    sessionManager: manager, settingsManager: settings, noTools: "builtin",
+    tools: Object.keys(config.tools),
+    customTools: Object.entries(config.tools).map(([name, spec]) => ({
+      name, label: name, description: spec.description, parameters: spec.parameters,
+      async execute(_id, args) {
+        const response = await rpc("tool", { name, args });
+        if (!response.ok) throw new Error(response.error);
+        const { image, ...result } = response.result;
+        return {
+          content: [{ type: "text", text: JSON.stringify(result) }, ...(image ? [image] : [])],
+          details: undefined,
+        };
+      },
+    })),
+  });
+  let turns = 0;
+  const stream = session.agent.streamFunction;
+  session.agent.streamFunction = (...args) => {
+    if (turns >= maxTurns) throw new Error("Turn limit reached");
+    turns += 1;
+    return stream(...args);
+  };
+  const finishTurn = session.agent.finishTurn;
+  session.agent.finishTurn = async (turn, signal) => {
+    const decision = await finishTurn?.(turn, signal);
+    if (turns >= maxTurns || turn.toolResults.some((result) => result.toolName === "submit" && !result.isError)) {
+      return { action: "end" };
+    }
+    return decision;
+  };
+  try {
+    await session.prompt(config.prompt, { images: config.images, expandPromptTemplates: false });
+  } finally {
+    const entries = [manager.getHeader(), ...manager.getBranch()];
+    entries[0].annotationSystemPrompt = config.system;
+    entries[0].annotationTools = config.tools;
+    writeFileSync(config.sessionFile, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+    session.dispose();
+  }
+  process.stdout.write(JSON.stringify({ method: "done", turns }) + "\n");
+}
+
+try {
+  await main();
+} catch {
+  process.stderr.write("Pi annotation session failed.\n");
+  process.exitCode = 1;
+} finally {
+  process.stdin.destroy();
+}

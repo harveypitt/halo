@@ -1,0 +1,346 @@
+from collections import defaultdict
+from copy import deepcopy
+from math import isfinite
+
+from alive_labeler.falcon import byte_track
+from alive_labeler.media import crop_strip, frame_overlay, image_block
+from alive_labeler.taxonomy import ACTIVITIES
+
+TEXT = {"type": "string", "minLength": 1}
+FRAME = {"type": "integer", "minimum": 0}
+NUMBER = {"type": "number", "minimum": 0}
+SCORE = {**NUMBER, "maximum": 1}
+BOX = {"type": "array", "items": SCORE, "minItems": 4, "maxItems": 4}
+
+
+def obj(properties, optional=()):
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": [key for key in properties if key not in optional],
+        "additionalProperties": False,
+    }
+
+
+def array(item, minimum=0):
+    return {"type": "array", "items": item, "minItems": minimum}
+
+
+SCENE = obj(
+    {
+        "title": TEXT,
+        "summary": {**TEXT, "maxLength": 140},
+        "level": {"type": "integer", "minimum": 0, "maximum": 5},
+        "level_reason": TEXT,
+        "who": TEXT,
+        "where": TEXT,
+        "what": TEXT,
+        "image_quality": {**TEXT, "enum": ["detect", "observe", "recognise", "identify"]},
+        "image_conditions": TEXT,
+        "status_at_end": TEXT,
+        "next_action": TEXT,
+        "detector_notes": TEXT,
+    }
+)
+EVENT = obj(
+    {
+        "type": {**TEXT, "enum": list(ACTIVITIES)},
+        "start_s": NUMBER,
+        "end_s": NUMBER,
+        "actor_track_ids": array(TEXT, 1),
+        "evidence_frames": array(FRAME, 1),
+    }
+)
+OBSERVATION = obj({"frame": FRAME, "box": BOX, "score": SCORE}, ("score",))
+TRACK = obj({"id": TEXT, "class": TEXT, "boxes": array(OBSERVATION, 1)})
+EDIT_FIELDS = {
+    "accept": ("id",),
+    "reject": ("id",),
+    "relabel": ("id", "class"),
+    "fix_box": ("id", "box"),
+    "merge": ("track", "into"),
+    "split": ("track", "frame"),
+    "add": ("frame", "class", "box"),
+    "set_scene": ("scene_analysis",),
+    "set_events": ("events",),
+}
+EDIT_VALUES = {
+    "id": TEXT,
+    "class": TEXT,
+    "box": BOX,
+    "track": TEXT,
+    "into": TEXT,
+    "frame": FRAME,
+    "scene_analysis": SCENE,
+    "events": array(EVENT),
+}
+TOOLS = {
+    "detect": obj({"frame": FRAME, "prompt": obj({"class": TEXT, "text": TEXT})}),
+    "view": obj({"frame": FRAME, "track": TEXT}, ("frame", "track")),
+    "edit": obj(
+        {
+            "ops": array(
+                {
+                    "anyOf": [
+                        obj({"op": {**TEXT, "enum": [name]}, **{key: EDIT_VALUES[key] for key in fields}})
+                        for name, fields in EDIT_FIELDS.items()
+                    ]
+                },
+                1,
+            )
+        }
+    ),
+    "track": obj({}),
+    "validate": obj({}),
+    "submit": obj({}),
+}
+
+
+class InvalidCall(ValueError):
+    pass
+
+
+def check(value, schema):
+    if "anyOf" in schema:
+        for option in schema["anyOf"]:
+            try:
+                check(value, option)
+            except InvalidCall:
+                continue
+            return
+        raise InvalidCall("invalid edit operation or arguments")
+    kind = schema["type"]
+    if kind == "object":
+        if type(value) is not dict or not set(schema["required"]) <= value.keys() <= schema["properties"].keys():
+            raise InvalidCall("unexpected or missing object fields")
+        for key, item in value.items():
+            check(item, schema["properties"][key])
+    elif kind == "array":
+        if type(value) is not list or not schema["minItems"] <= len(value) <= schema.get("maxItems", len(value)):
+            raise InvalidCall("invalid array")
+        for item in value:
+            check(item, schema["items"])
+    elif kind == "string":
+        if type(value) is not str or not value.strip() or len(value) > schema.get("maxLength", len(value)):
+            raise InvalidCall("invalid text")
+        if "enum" in schema and value not in schema["enum"]:
+            raise InvalidCall("unknown enum value")
+    else:
+        types = (int,) if kind == "integer" else (int, float)
+        if (
+            type(value) not in types
+            or (type(value) is float and not isfinite(value))
+            or not (schema["minimum"] <= value <= schema.get("maximum", value))
+        ):
+            raise InvalidCall("invalid numeric value")
+
+
+def check_box(box):
+    check(box, BOX)
+    if box[0] >= box[2] or box[1] >= box[3]:
+        raise InvalidCall("box has no area")
+
+
+def validate_tracks(tracks, frame_count, classes):
+    check(tracks, array(TRACK))
+    ids = set()
+    for track in tracks:
+        if track["id"] in ids or track["class"] not in classes:
+            raise InvalidCall("duplicate track ID or unknown class")
+        ids.add(track["id"])
+        previous = -1
+        for item in track["boxes"]:
+            frame = item["frame"]
+            if not previous < frame < frame_count:
+                raise InvalidCall("boxes must be in frame order with one per frame inside the clip")
+            check_box(item["box"])
+            previous = frame
+
+
+class Draft:
+    def __init__(self, frames, times, classes, detector, tracker=byte_track, overlay=frame_overlay, crops=crop_strip):
+        if (
+            not frames
+            or len(frames) != len(times)
+            or any(not isfinite(t) or t < 0 for t in times)
+            or any(b <= a for a, b in zip(times, times[1:], strict=False))
+        ):
+            raise ValueError("expected ordered keyframes with strictly increasing clip-relative timestamps")
+        self.frames, self.times, self.classes = tuple(frames), tuple(times), dict(classes)
+        self.detector, self.tracker, self.overlay, self.crops = detector, tracker, overlay, crops
+        self.state = {"schema_version": 1, "revision": 0, "observations": {}, "scene_analysis": None, "events": []}
+        self.submitted = False
+        self.detections = []
+
+    def _frame(self, index):
+        if index >= len(self.frames):
+            raise InvalidCall("frame is outside clip")
+        return self.frames[index]
+
+    def _class(self, label):
+        if label not in self.classes:
+            raise InvalidCall("unknown class")
+
+    def _new(self, state, frame, label, box, status, score=None):
+        self._frame(frame)
+        self._class(label)
+        check_box(box)
+        item_id = str(len(state["observations"]) + 1)
+        item = {"id": item_id, "frame": frame, "class": label, "box": box, "status": status, "track": item_id}
+        if score is not None:
+            check(score, SCORE)
+            item["score"] = score
+        state["observations"][item_id] = item
+        return item
+
+    def _members(self, state, track):
+        items = sorted(
+            (
+                item
+                for item in state["observations"].values()
+                if item["track"] == track and item["status"] == "accepted"
+            ),
+            key=lambda item: item["frame"],
+        )
+        if not items:
+            raise InvalidCall("unknown or empty accepted track")
+        return items
+
+    def _edit(self, state, ops):
+        for op in ops:
+            name = op["op"]
+            if name == "set_scene":
+                state["scene_analysis"] = op["scene_analysis"]
+            elif name == "set_events":
+                state["events"] = op["events"]
+            elif name == "add":
+                self._new(state, op["frame"], op["class"], op["box"], "accepted")
+            elif name == "merge":
+                left, right = self._members(state, op["track"]), self._members(state, op["into"])
+                if {item["class"] for item in left + right} != {right[0]["class"]} or (
+                    {item["frame"] for item in left} & {item["frame"] for item in right}
+                ):
+                    raise InvalidCall("merge requires same class and disjoint frames")
+                for item in left:
+                    item["track"] = op["into"]
+            elif name == "split":
+                items = self._members(state, op["track"])
+                if not items[0]["frame"] < op["frame"] <= items[-1]["frame"]:
+                    raise InvalidCall("split must leave observations on both sides")
+                new_track = f"split:{state['revision'] + 1}:{op['track']}:{op['frame']}"
+                for item in items:
+                    if item["frame"] >= op["frame"]:
+                        item["track"] = new_track
+            else:
+                if (item := state["observations"].get(op["id"])) is None:
+                    raise InvalidCall("unknown observation")
+                if name in ("accept", "reject"):
+                    if name == "reject":
+                        item["track"] = item["id"]
+                    item["status"] = "accepted" if name == "accept" else "rejected"
+                elif name == "relabel":
+                    self._class(op["class"])
+                    item.update({"class": op["class"], "track": item["id"]})
+                else:
+                    check_box(op["box"])
+                    item["box"] = op["box"]
+
+    def _track(self, state):
+        by_class = defaultdict(lambda: [[] for _ in self.frames])
+        for item in state["observations"].values():
+            if item["status"] == "accepted":
+                item["track"] = item["id"]
+                by_class[item["class"]][item["frame"]].append(item)
+        for label, frames in by_class.items():
+            available = {item["id"] for items in frames for item in items}
+            for track_id, group in self.tracker(frames).items():
+                for observation in group:
+                    item_id = observation["id"]
+                    if item_id not in available:
+                        raise RuntimeError("tracker returned unknown or duplicate observation")
+                    available.remove(item_id)
+                    state["observations"][item_id]["track"] = f"byte:{label}:{track_id}"
+
+    def _tracks(self, state):
+        groups = defaultdict(list)
+        for item in state["observations"].values():
+            if item["status"] == "accepted":
+                groups[item["track"]].append(item)
+        return [
+            {
+                "id": key,
+                "class": items[0]["class"],
+                "boxes": [
+                    {k: item[k] for k in ("frame", "box", "score") if k in item}
+                    for item in sorted(items, key=lambda item: item["frame"])
+                ],
+            }
+            for key, items in groups.items()
+        ]
+
+    def output(self):
+        state = self.state
+        tracks = self._tracks(state)
+        validate_tracks(tracks, len(self.frames), self.classes)
+        if any(item["status"] == "pending" for item in state["observations"].values()):
+            raise InvalidCall("accept or reject all pending observations")
+        scene = state["scene_analysis"]
+        check(scene, SCENE)
+        if len(scene["summary"].split()) > 20:
+            raise InvalidCall("summary must be 20 words or fewer")
+        events = state["events"]
+        check(events, array(EVENT))
+        for event in events:
+            start, end = event["start_s"], event["end_s"]
+            if not self.times[0] <= start <= end <= self.times[-1]:
+                raise InvalidCall("event span is outside reviewed keyframes")
+            actors, evidence = event["actor_track_ids"], event["evidence_frames"]
+            if len(set(actors)) != len(actors) or evidence != sorted(set(evidence)):
+                raise InvalidCall("event actors and evidence must be unique; order evidence by frame")
+            for frame in evidence:
+                self._frame(frame)
+                if not start <= self.times[frame] <= end:
+                    raise InvalidCall("event evidence is outside its time span")
+            for actor in actors:
+                if not set(evidence) & {item["frame"] for item in self._members(state, actor)}:
+                    raise InvalidCall("each event actor needs a track observation on an evidence frame")
+        return deepcopy({"schema_version": 1, "tracks": tracks, "scene_analysis": scene, "events": events})
+
+    def call(self, name, args):
+        if self.submitted or name not in TOOLS:
+            raise InvalidCall("task is finished or tool is unknown")
+        check(args, TOOLS[name])
+        if name == "view":
+            if len(args) != 1:
+                raise InvalidCall("view needs exactly one of frame or track")
+            if "frame" in args:
+                frame = args["frame"]
+                image = self.overlay(
+                    self._frame(frame),
+                    [item for item in self.state["observations"].values() if item["frame"] == frame],
+                )
+            else:
+                image = self.crops(self.frames, self._members(self.state, args["track"]))
+            return {"image": image_block(image), "view": args}
+        if name in ("validate", "submit"):
+            output = self.output()
+            self.submitted = name == "submit"
+            return output if self.submitted else {"valid": True}
+
+        state = deepcopy(self.state)
+        if name == "detect":
+            prompt = args["prompt"]
+            self._class(prompt["class"])
+            result = self.detector(self._frame(args["frame"]), prompt["text"])
+            self.detections.append(result)
+            for item in result.boxes:
+                self._new(state, args["frame"], prompt["class"], item["box"], "pending", item.get("score"))
+        elif name == "track":
+            self._track(state)
+            validate_tracks(self._tracks(state), len(self.frames), self.classes)
+        else:
+            self._edit(state, args["ops"])
+            validate_tracks(self._tracks(state), len(self.frames), self.classes)
+        state["revision"] += 1
+        self.state = state
+        return {"draft": deepcopy(state)}

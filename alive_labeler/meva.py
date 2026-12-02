@@ -4,11 +4,14 @@ import shutil
 import subprocess
 from collections import defaultdict
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 
 import yaml
+
+from alive_labeler.taxonomy import ACTIVITIES
 
 ANNOTATION_REVISION = "421841a75577b697c314e952e585aecbb1b99e17"
 ANNOTATIONS = (
@@ -57,6 +60,11 @@ def download(url: str, path: Path) -> None:
 
 
 def video_dimensions(video: Path) -> tuple[int, int]:
+    stream = video_stream(video)
+    return stream["width"], stream["height"]
+
+
+def video_stream(video: Path) -> dict:
     result = subprocess.check_output(
         [
             "ffprobe",
@@ -65,7 +73,7 @@ def video_dimensions(video: Path) -> tuple[int, int]:
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=width,height",
+            "stream=width,height,avg_frame_rate",
             "-of",
             "json",
             video,
@@ -73,7 +81,7 @@ def video_dimensions(video: Path) -> tuple[int, int]:
         text=True,
     )
     (stream,) = json.loads(result)["streams"]
-    return stream["width"], stream["height"]
+    return stream
 
 
 def extract_keyframes(video: Path, dest: Path, start: int, stride: int, count: int) -> list[Path]:
@@ -153,6 +161,29 @@ def load_tracks(types: Path, geometry: Path, source_frames: range, width: int, h
     ]
 
 
+def load_events(path: Path, source_frames: range) -> list[dict]:
+    events = []
+    for row in _packets(path, "act"):
+        label = max(row["act2"], key=row["act2"].get)
+        if label not in ACTIVITIES:
+            continue
+        windows = [span["tsr0"] for span in row["timespan"]]
+        evidence = [
+            index for index, frame in enumerate(source_frames) if any(start <= frame <= end for start, end in windows)
+        ]
+        if evidence:
+            events.append(
+                {
+                    "id": str(row["id2"]),
+                    "type": label,
+                    "source_windows": windows,
+                    "actor_track_ids": [str(actor["id1"]) for actor in row["actors"]],
+                    "evidence_frames": evidence,
+                }
+            )
+    return events
+
+
 def prepare_pilot(output: Path, stride: int = 15, count: int = 8) -> Path:
     if stride < 1 or count < 1:
         raise ValueError("stride and keyframe count must be positive")
@@ -162,7 +193,7 @@ def prepare_pilot(output: Path, stride: int = 15, count: int = 8) -> Path:
             "dataset": "Multiview Extended Video with Activities (MEVA)",
             "creators": "Kitware Inc. and the Intelligence Advanced Research Projects Activity (IARPA)",
             "license": "https://creativecommons.org/licenses/by/4.0/",
-            "changes": "Selected and re-encoded keyframes; remapped classes and normalized boxes.",
+            "changes": "Selected keyframes and activity evidence; remapped classes and normalized boxes.",
         },
         "classes": CLASSES,
         "clips": [],
@@ -173,11 +204,16 @@ def prepare_pilot(output: Path, stride: int = 15, count: int = 8) -> Path:
             "video": f"{VIDEOS}/{clip.key}.r13.avi",
             "types": f"{ANNOTATIONS}/{clip.key}.types.yml",
             "geometry": f"{ANNOTATIONS}/{clip.key}.geom.yml",
+            "activities": f"{ANNOTATIONS}/{clip.key}.activities.yml",
         }
-        video, types, geometry = (cache / name for name in ("video.avi", "types.yml", "geom.yml"))
-        for url, path in zip(urls.values(), (video, types, geometry), strict=True):
+        video, types, geometry, activities = (
+            cache / name for name in ("video.avi", "types.yml", "geom.yml", "activities.yml")
+        )
+        for url, path in zip(urls.values(), (video, types, geometry, activities), strict=True):
             download(url, path)
-        width, height = video_dimensions(video)
+        stream = video_stream(video)
+        width, height = stream["width"], stream["height"]
+        fps = Fraction(stream["avg_frame_rate"])
         indices = range(clip.first_frame, clip.first_frame + stride * count, stride)
         dest = output / "keyframes" / clip.id / f"{clip.first_frame}-{stride}-{count}"
         frames = extract_keyframes(video, dest, clip.first_frame, stride, count)
@@ -188,10 +224,15 @@ def prepare_pilot(output: Path, stride: int = 15, count: int = 8) -> Path:
                 "width": width,
                 "height": height,
                 "frames": [
-                    {"file": path.relative_to(output).as_posix(), "source_frame": frame}
+                    {
+                        "file": path.relative_to(output).as_posix(),
+                        "source_frame": frame,
+                        "time_s": float((frame - clip.first_frame) / fps),
+                    }
                     for frame, path in zip(indices, frames, strict=True)
                 ],
                 "tracks": load_tracks(types, geometry, indices, width, height),
+                "events": load_events(activities, indices),
             }
         )
     manifest = output / "clips.json"
