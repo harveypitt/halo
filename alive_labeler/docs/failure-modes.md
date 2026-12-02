@@ -38,21 +38,28 @@ Trace paths below are relative to `alive_labeler/traces/` and are not in Git.
 Falcon + ByteTrack does not have an assistant session. Its raw detections are in each clip's
 `detections.json`; prompts reused on different frames are deliberate.
 
-## Guided and loose teacher runs
+## Guided and loose runs
 
-Both modes used the same five clips and strict distillable routing. The coverage and repeat
-checks count individual successful Falcon queries within each batch.
+The teacher and 4B modes used the same five clips. The teacher used strict distillable routing.
+The coverage and repeat checks count individual successful Falcon queries within each batch.
 
 | Run | Bad JSON | Bad arguments | Call-limit rejections | Invalid selectors | Unknown observations | Unknown tool | Cap without submit | Early exit without submit | One-frame concentration | Repeated query | First-turn tools / missing initial text |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `meva-v3-teacher-guided` | 0 | 0 | 0 | 0 | 0 | 1 | 2/5 | 2/5 | 0/5 | 2 | 0 / 0 |
 | `meva-v3-teacher-loose` | 0 | 3 | 0 | 0 | 0 | 1 | 0/5 | 2/5 | 2/5 | 3 | 0 / 0 |
+| `meva-v3-qwen4b-guided-ready` | 1 | 0 | 0 | 0 | 0 | 0 | 0/5 | 5/5 | 1/5 | 1 | 0 / 0 |
+| `meva-v3-qwen4b-loose-ready` | 1 | 15 | 0 | 0 | 1 | 0 | 1/5 | 3/5 | 0/5 | 0 | 0 / 0 |
 
 - Guided cap, repeated query and undeclared `accept` tool: `meva-v3-teacher-guided/2018-03-07.17-35-06.17-40-06.school.G339/strict/session.jsonl`.
 - Guided early exit: `meva-v3-teacher-guided/2018-03-07.16-55-06.17-00-06.school.G336/strict/session.jsonl`.
 - Loose summary-length error and concentrated detection: `meva-v3-teacher-loose/2018-03-07.16-55-00.17-00-00.school.G421/strict/session.jsonl`.
 - Loose summary-length error, concentrated detection and a repeated query: `meva-v3-teacher-loose/2018-03-07.17-35-06.17-40-06.school.G339/strict/session.jsonl`.
 - Loose early exit and undeclared `link` tool: `meva-v3-teacher-loose/2018-03-07.16-55-06.17-00-06.school.G336/strict/session.jsonl`.
+- 4B guided malformed detection JSON: `meva-v3-qwen4b-guided-ready/2018-03-07.16-55-00.17-00-00.school.G421/session.jsonl`.
+- 4B guided early exit, concentrated detection and repeated query: `meva-v3-qwen4b-guided-ready/2018-03-07.16-55-06.17-00-06.school.G336/session.jsonl`.
+- 4B loose unknown observation: `meva-v3-qwen4b-loose-ready/2018-03-07.16-55-06.17-00-06.school.G336/session.jsonl`.
+- 4B loose argument errors and cap: `meva-v3-qwen4b-loose-ready/2018-03-07.17-05-01.17-10-01.school.G420/session.jsonl`.
+- 4B loose malformed detection JSON and early exit: `meva-v3-qwen4b-loose-ready/2018-03-07.17-35-06.17-40-06.school.G339/session.jsonl`.
 
 The first 4B and 8B guided and loose attempts had five request errors each before any
 model output. They do not count as missing descriptions or model behavior failures. One example:

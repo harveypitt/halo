@@ -125,29 +125,37 @@ relative to `$HOME/halo-meva-pilot/keyframes/`. Traces and frames are not in Git
 
 ### Guided and loose pilot
 
-The two teacher modes and the Falcon + ByteTrack rerun used the same five pilot clips.
+The teacher and 4B modes and the Falcon + ByteTrack rerun used the same five pilot clips.
 The teacher used strict distillable routing on all ten sessions, with no fallback.
 
 | Arm | Submitted | MEVA recall | Strict mAP@0.5 | Stationary-ignore mAP@0.5 | Precision at 50% recall | IDF1 | Event F1 | Calls / clip | Tokens / clip | Estimated USD / clip |
 | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
 | Teacher guided | 1/5 | 0.00% | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 7.6 | 155,177.4 | $0.06710 |
 | Teacher loose | 3/5 | 0.93% | 0.03% | 0.03% | Not reached | 1.67% | 0.00% | 8.0 | 158,987.6 | $0.07978 |
+| Qwen3-VL-4B guided | 0/5 | 0.00% | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 1.8 | 91,981.2 | $0.07218 |
+| Qwen3-VL-4B loose | 1/5 | 0.00% | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 4.2 | 113,296.8 | $0.02869 |
+| Qwen3-VL-8B guided | Unscored | — | — | — | — | — | — | — | — | — |
+| Qwen3-VL-8B loose | Unscored | — | — | — | — | — | — | — | — | — |
 | Falcon + ByteTrack | — | 31.63% | 4.09% | 13.82% | Not reached | 21.16% | 0.00% | 27.0 | 14,665.4 | $0.00250 |
 
 Loose submitted two more clips than guided and eliminated the two cap exits. Two clips
 still ended without submitting before the cap in each mode. Loose sent 51 Falcon queries
 across the five clips, compared with 42 in guided; model-facing calls include rejected
 calls and may send multiple detector queries. Loose concentrated detections on one
-frame in two clips. The [failure catalogue](failure-modes.md#guided-and-loose-teacher-runs)
+frame in two clips. The [failure catalogue](failure-modes.md#guided-and-loose-runs)
 has trace examples. The recall difference is small, and the five clips do not establish
 that loose is generally better.
 
 The first 4B and 8B attempts (five clips per mode) failed before the first model response.
 The endpoints returned HTTP 503 on the follow-up health checks. Empty results from
-these attempts are not model-quality scores.
+these attempts are not model-quality scores. The 4B table rows are the retries after
+health recovered. Guided ran two successful Falcon queries but never submitted.
+Loose submitted once, with no tracks, and ran no successful detector queries.
+The 8B retry was blocked by HTTP 503 at preflight.
 
-Costs include provider-reported teacher usage and estimated active Falcon time at
-$0.80/hour for the run's wall time. They exclude startup and idle charges.
+Costs include provider-reported teacher usage and estimated Falcon time at $0.80/hour
+for the run's wall time, plus A10G time at $1/hour for the 4B arms. They exclude startup
+and idle charges and are not invoice totals.
 
 ## Classes and labels
 
