@@ -215,6 +215,25 @@ For isolation, set `ALIVE_LABELER_HARNESS=procedure`,
 `ALIVE_LABELER_PROCEDURE_FINISH=edit|standalone`. Use the pilot's `--strict-teacher`
 flag to prevent provider fallback. Keep the Qwen context changes disabled for those runs.
 
+The table reports the mean and observed min–max over two fresh five-clip runs per
+condition. The historical runs are not included in these ranges. All six runs used the
+strict route without fallback. Trace directories under `alive_labeler/traces/` are
+`meva-isolate-teacher-stand4k-repeat{1,2}`, `meva-isolate-teacher-edit8k-repeat{1,2}`,
+and `meva-isolate-teacher-edit4k-repeat{1,2}`.
+
+| Strict teacher configuration | Submitted out of 5 | MEVA recall | Strict mAP@0.5 | Stationary-ignore mAP@0.5 | Precision at 50% recall | IDF1 | Event F1 | Calls / clip | Tokens / clip | Estimated USD / clip |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 4,096 + standalone | 1.0 [1–1] | 0.00% [0.00–0.00] | 0.00% [0.00–0.00] | 0.00% [0.00–0.00] | Not reached | 0.00% [0.00–0.00] | 0.00% [0.00–0.00] | 5.5 [5.4–5.6] | 151,490.2 [149,804.6–153,175.8] | $0.06253 [0.05911–0.06596] |
+| 8,192 + edit | 1.5 [0–3] | 10.93% [0.00–21.86] | 1.11% [0.00–2.22] | 1.42% [0.00–2.85] | Not reached | 6.77% [0.00–13.54] | 0.00% [0.00–0.00] | 4.5 [3.0–6.0] | 119,083.4 [88,090.2–150,076.6] | $0.05815 [0.04650–0.06981] |
+| 4,096 + edit (original configuration) | 1.5 [1–2] | 7.44% [1.86–13.02] | 0.66% [0.14–1.18] | 0.97% [0.16–1.77] | Not reached | 9.68% [3.42–15.95] | 2.50% [0.00–5.00] | 4.2 [3.4–5.0] | 117,862.5 [116,839.8–118,885.2] | $0.05003 [0.04707–0.05300] |
+
+At 4,096, both standalone runs submitted only the clip with no MEVA boxes. This is
+consistent with a finalization-interface penalty, but two repeats do not establish an
+effect. Keeping legacy edit and changing only the cap produced the widest range,
+including a result above the historical 19.07%. The original configuration itself
+did not reproduce 19.07% in either repeat. The data do not establish that a larger cap
+caused the regression.
+
 #### Qwen 4B context
 
 Enable `ALIVE_LABELER_PROCEDURE_QWEN_CONTEXT=1` for procedure reviews. It caps keyframes
@@ -238,6 +257,25 @@ change only `--max-model-len` on this configuration. If a longer context is stil
 needed, propose a 48 GB L40S with `--max-model-len 65536` and unchanged
 `--gpu-memory-utilization 0.9`, and verify its profiled KV capacity after deployment.
 No endpoint configuration was changed.
+
+Both five-clip repeats are in `alive_labeler/traces/meva-qwen4b-procedure-context-repeat{1,2}/`.
+The 8,192-token cap, standalone tools, turn limit and compact deltas were unchanged.
+
+| 4B procedure configuration | Submitted out of 5 | MEVA recall | Strict mAP@0.5 | Stationary-ignore mAP@0.5 | Precision at 50% recall | IDF1 | Event F1 | Calls / clip | Tokens / clip | Estimated USD / clip |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 8,192 + windowed context, two repeats | 0.0 [0–0] | 0.00% [0.00–0.00] | 0.00% [0.00–0.00] | 0.00% [0.00–0.00] | Not reached | 0.00% [0.00–0.00] | 0.00% [0.00–0.00] | 11.0 [11.0–11.0] | 221,561.1 [214,358.4–228,763.8] | $0.04251 [0.03192–0.05310] |
+
+The previous 8K run had four length stops in five clips. The windowed runs had none
+in ten clips. Peak prompt size fell from 31,459 to 19,585 tokens in repeat 1 and
+27,218 in repeat 2. Nine of ten clips stayed at or below 19,585 tokens, leaving room
+for the full output cap. Repeat 2's G339 exceeded the 24,576-token prompt allowance
+for that cap but still finished all turns. It had one view image, six invalid track
+views and one invalid edit; there were no earlier view images to omit.
+
+All ten clips hit the 12-turn cap. 4B never called `detect` or `submit`, and it
+called `set_events` on turn 12 in every clip, after calling `set_scene` on turn 11.
+The context change moved the failure from length stops to exhausting the review
+budget; it did not improve scored output.
 
 Costs include provider-reported teacher usage and estimated Falcon time at $0.80/hour
 for the run's wall time, plus A10G time at $1/hour for the 4B arms. They exclude startup
@@ -379,6 +417,7 @@ output under that limit.
 |---|---:|---:|---:|---:|
 | 4B original normalized 0–1, clip request | 2.33% | 0.19% | 0.84% | 0.02583 |
 | 4B native 0–1000, per-frame requests | 24.65% | 4.02% | 4.02% | 0.21013 |
+| 4B native 0–1000, streamed per-frame requests at 8,192 | 26.51% | 2.97% | 2.97% | 0.22798 |
 | 8B native 0–1000, per-frame requests | 11.16% | 0.98% | 0.98% | 0.12289 |
 
 Native frame runs used 126,098 tokens in 860 seconds on 4B and 131,597 tokens in 1122 seconds
@@ -395,6 +434,14 @@ waiting for a buffered response. The native runner now reads the completion stre
 joins its text before parsing the same JSON format. A streamed G336 keyframe request
 reported 2,183 prompt tokens and 8,192 completion tokens within Qwen's 32,768-token
 context, but ended with `finish_reason: length`.
+The full streaming rerun in `alive_labeler/traces/qwen4b-native-frame-8k-stream/`
+finished all 40 requests in 3,067.38 seconds. Its largest prompt plus completion was
+10,375 tokens. Sixteen responses hit the cap and did not decode (all frames in G336
+and G339); the other 24 produced 183 valid boxes. It used 224,533 tokens, or 44,906.6
+per clip, with 8 model requests and no tool calls per clip. At $1/hour for active
+A10G time, the estimate is $0.17041 per clip. IDF1 was 6.53%; 50% recall was not
+reached and the raw runner does not score events. Compared with the old 2,048-token
+native run, recall and mean best IoU rose, while both indicative mAP metrics fell.
 
 In the separate Pi tool loop, the initial draft is empty and the first model turn describes
 the frames without tools. A later `detect` call appends Falcon boxes (pending in guided and loose,
