@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 from alive_labeler.draft import TOOLS, Draft, InvalidCall
-from alive_labeler.falcon import falcon_detector, mock_detect
+from alive_labeler.falcon import FalconRequestError, falcon_detector, mock_detect
 from alive_labeler.media import image_block
 from alive_labeler.taxonomy import ACTIVITIES, COCO_VERSION, class_catalog
 
@@ -95,6 +95,8 @@ def run_review(draft, output, *, url, model, mode, max_tokens=4096, context_wind
                         result = draft.call(message["name"], message["args"])
                     except InvalidCall as error:
                         send({"ok": False, "error": str(error)})
+                    except FalconRequestError:
+                        raise
                     except Exception:
                         send({"ok": False, "error": "Annotation backend failed"})
                     else:

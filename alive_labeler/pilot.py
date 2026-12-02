@@ -2,7 +2,6 @@ import argparse
 import json
 import os
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import monotonic
 
@@ -13,7 +12,7 @@ from alive_labeler.falcon import falcon_detector, run_falcon
 from alive_labeler.review import run_review
 
 QWEN = "Qwen/Qwen3-VL-4B-Instruct"
-TEACHER = "qwen/qwen3-vl-235b-a22b-instruct"
+TEACHER = "qwen/qwen3.5-397b-a17b"
 OPENROUTER = "https://openrouter.ai/api/v1"
 STRICT = {"require_parameters": True, "enforce_distillable_text": True, "max_price": {"prompt": 1, "completion": 3}}
 
@@ -91,7 +90,7 @@ def review_clip(frames, times, classes, detect, output, *, url, model, provider=
     return prediction
 
 
-def run_pilot(manifest, directory, *, arm, detect, qwen_url=None, l4_rate=0.8, workers=2):
+def run_pilot(manifest, directory, *, arm, detect, qwen_url=None, l4_rate=0.8):
     data = json.loads(manifest.read_text())
     clips = data["clips"]
     directory.mkdir(parents=True, exist_ok=False)
@@ -138,8 +137,7 @@ def run_pilot(manifest, directory, *, arm, detect, qwen_url=None, l4_rate=0.8, w
         return clip["id"], result
 
     started = monotonic()
-    with ThreadPoolExecutor(max_workers=workers) as executor:
-        results = dict(executor.map(run, clips))
+    results = dict(run(clip) for clip in clips)
     wall_s = monotonic() - started
     summary = evaluate(manifest, None, 0.5, 0, reviewed=lambda clip, _: results[clip])
     router_cost = usage_total([r["router_cost_usd"] for r in results.values()]) if arm == "teacher" else 0.0
@@ -167,14 +165,13 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--falcon-url", required=True)
     parser.add_argument("--qwen-url")
-    parser.add_argument("--workers", type=int, default=2)
     args = parser.parse_args()
     if args.arm == "qwen" and not args.qwen_url:
         parser.error("--qwen-url is required for the qwen arm")
     detect = falcon_detector(
         args.falcon_url, api_key=os.environ["ALIVE_LABELER_FALCON_API_KEY"], image_size=512, max_tokens=128
     )
-    run_pilot(args.data, args.output, arm=args.arm, detect=detect, qwen_url=args.qwen_url, workers=args.workers)
+    run_pilot(args.data, args.output, arm=args.arm, detect=detect, qwen_url=args.qwen_url)
 
 
 if __name__ == "__main__":

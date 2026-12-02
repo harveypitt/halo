@@ -17,6 +17,10 @@ class Detection:
     output_tokens: int | None = None
 
 
+class FalconRequestError(RuntimeError):
+    pass
+
+
 def falcon_detector(endpoint, *, api_key=None, image_size=None, max_tokens=None):
     def detect(image, prompt):
         if image_size is None:
@@ -37,8 +41,11 @@ def falcon_detector(endpoint, *, api_key=None, image_size=None, max_tokens=None)
         request = Request(endpoint, data=json.dumps(data).encode(), headers={"Content-Type": "application/json"})
         if api_key:
             request.add_unredirected_header("Authorization", f"Bearer {api_key}")
-        with urlopen(request, timeout=120) as response:
-            result = json.load(response)
+        try:
+            with urlopen(request, timeout=120) as response:
+                result = json.load(response)
+        except OSError as error:
+            raise FalconRequestError(f"Falcon prediction failed for {image}, query={prompt!r}: {error}") from None
         width, height = result["image_width"], result["image_height"]
         if width <= 0 or height <= 0:
             raise ValueError("Falcon returned invalid image dimensions")

@@ -83,7 +83,9 @@ async function main() {
   });
   let turns = 0;
   if (config.provider) {
-    session.agent.onPayload = (payload) => ({ ...payload, provider: config.provider });
+    session.agent.onPayload = (payload) => ({
+      ...payload, provider: config.provider, reasoning: { enabled: false },
+    });
   }
   const stream = session.agent.streamFunction;
   session.agent.streamFunction = (...args) => {

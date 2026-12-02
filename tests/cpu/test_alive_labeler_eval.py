@@ -9,7 +9,7 @@ import pytest
 from PIL import Image
 
 from alive_labeler.eval import evaluate
-from alive_labeler.falcon import Detection, falcon_detector, run_falcon
+from alive_labeler.falcon import Detection, FalconRequestError, falcon_detector, run_falcon
 from alive_labeler.metrics import score, score_events
 from alive_labeler.meva import extract_keyframes, load_events, load_tracks, video_dimensions
 from alive_labeler.pilot import no_teacher_route, review_usage
@@ -196,6 +196,18 @@ def test_falcon_can_limit_detection_image_and_tokens(monkeypatch, tmp_path):
     falcon_detector("http://localhost/v1/predictions", image_size=50, max_tokens=128)(image, "person")
     with Image.open(image) as original:
         assert original.size == (100, 50)
+
+
+def test_falcon_timeout_identifies_frame_and_query(monkeypatch, tmp_path):
+    image = tmp_path / "frame.jpg"
+    image.write_bytes(b"mock image")
+
+    def fail(request, timeout):
+        raise TimeoutError("read timed out")
+
+    monkeypatch.setattr("alive_labeler.falcon.urlopen", fail)
+    with pytest.raises(FalconRequestError, match="frame.jpg, query='person': read timed out"):
+        falcon_detector("http://localhost/v1/predictions")(image, "person")
 
 
 def test_falcon_eval_filters_scores_and_records_clip_usage(tmp_path):

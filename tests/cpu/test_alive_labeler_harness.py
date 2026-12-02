@@ -12,7 +12,7 @@ from PIL import Image
 from alive_labeler.draft import TOOLS, Draft, InvalidCall
 from alive_labeler.eval import reviewed_prediction
 from alive_labeler.export import halo_row, white_circle_row
-from alive_labeler.falcon import Detection
+from alive_labeler.falcon import Detection, FalconRequestError
 from alive_labeler.review import SYSTEM, run_review
 from alive_labeler.taxonomy import ACTIVITIES, class_catalog
 
@@ -215,6 +215,7 @@ def test_pi_session_images_tool_allowlist_and_exports(pi_installed, draft, model
     assert labels["tracks"][0]["boxes"][0]["box"] == BOX
     assert len(requests) == 4
     assert all(request["provider"] == provider for request in requests)
+    assert all(request["reasoning"] == {"enabled": False} for request in requests)
     assert requests[0]["messages"][0] == {"role": "system", "content": SYSTEM}
     assert {item["function"]["name"] for item in requests[0]["tools"]} == TOOLS.keys()
     assert [part["type"] for part in requests[0]["messages"][1]["content"]].count("image_url") == 2
@@ -245,6 +246,19 @@ def test_pi_stops_at_host_turn_cap(pi_installed, draft, model_server, tmp_path, 
     monkeypatch.setenv("ALIVE_LABELER_MAX_TURNS", "2")
     assert run_review(draft, tmp_path / "capped", url=url, model="mock", mode="custom") is None
     assert len(requests) == 2
+
+
+def test_pi_aborts_after_first_failed_falcon_request(pi_installed, draft, model_server, tmp_path):
+    url, requests, responses = model_server
+    responses.append(("detect", {"frame": 0, "prompt": {"class": "person", "text": "pedestrian"}}))
+
+    def detect(frame, prompt):
+        raise FalconRequestError(f"{frame.name}: {prompt}")
+
+    draft.detector = detect
+    with pytest.raises(FalconRequestError, match="pedestrian"):
+        run_review(draft, tmp_path / "failed", url=url, model="mock", mode="custom")
+    assert len(requests) == 1
 
 
 if __name__ == "__main__":

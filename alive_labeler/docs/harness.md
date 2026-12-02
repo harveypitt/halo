@@ -43,7 +43,8 @@ The cap defaults to 12 model turns. Invalid calls use a turn. An unsuccessful ru
 trace and exits without writing a label set. Keep traces and footage outside Git.
 
 Run the three live arms on the same manifest with the existing Falcon and Qwen endpoints.
-The teacher arm reads `INTEL_OPENROUTER_API_KEY` and requests a distillable route first.
+The teacher arm runs `qwen/qwen3.5-397b-a17b` on OpenRouter using
+`INTEL_OPENROUTER_API_KEY` and requests a distillable route first.
 
 ```bash
 for arm in falcon qwen teacher; do
@@ -54,8 +55,8 @@ for arm in falcon qwen teacher; do
 done
 ```
 
-All three arms send Falcon a copy of each requested frame with a maximum side of 512 px and
-cap each detection at 128 output tokens. Pi still receives the original keyframes. The runner
+All three arms send Falcon one request at a time, with a maximum frame side of 512 px and
+a cap of 128 output tokens. Pi still receives the original keyframes. The runner
 scores missing submissions as empty labels and reports them separately. It scores precision
 at 50% recall only if the predictions reach that recall. The Falcon-only arm does not predict
 events. GPU cost estimates use measured wall time at $0.80 per L4-hour, excluding startup
