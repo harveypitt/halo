@@ -272,9 +272,24 @@ with a predicted box of the same class in the same frame, using zero when there 
 candidate. This metric measures both coverage and localization. In both native arms every
 prediction is a singleton, so stationary-ignore cannot improve their score.
 
+On the five pilot clips, 4B native frame mode returned 117 valid boxes. The 2048-token
+output limit cut off 17 of 40 responses; the scorer counted those frames as empty because
+their JSON did not parse. These scores measure usable output under that limit.
+
+| 4B no-tools prompt | MEVA recall | Strict mAP@0.5 | Stationary-ignore mAP@0.5 | Mean best IoU |
+|---|---:|---:|---:|---:|
+| Original normalized 0–1, clip request | 2.33% | 0.19% | 0.84% | 0.02583 |
+| Native 0–1000, per-frame requests | 24.65% | 4.02% | 4.02% | 0.21013 |
+
+The native frame run used 126,098 tokens in 860 seconds. The comparison changes both the
+prompt and image batching, so it does not isolate the effect of the coordinate format.
+Native clip mode timed out on both sizes; only 4B saved a completed clip response (G336).
+JSON responses and metrics are in `alive_labeler/traces/qwen4b-native-frame/` and
+`alive_labeler/traces/qwen-raw-five-clip/`.
+
 In the separate Pi tool loop, the initial draft is empty and the first model turn describes
-the frames without tools. A later `detect` call appends Falcon boxes as pending observations;
-it does not replace earlier detections. `edit` can accept, reject, relabel, resize or add
+the frames without tools. A later `detect` call appends Falcon boxes (pending in guided and loose,
+accepted in procedure) without replacing earlier detections. `edit` can accept, reject, relabel, resize or add
 boxes. `track` can regroup accepted boxes without changing their coordinates. The model
 gets the draft as structured tool output and cannot read or write saved `detections.json`.
 The standalone Falcon baseline writes that file; the review runner does not load it.
