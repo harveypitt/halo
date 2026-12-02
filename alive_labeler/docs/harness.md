@@ -42,6 +42,34 @@ ALIVE_LABELER_MAX_TURNS=12 python -m alive_labeler.review \
 The cap defaults to 12 model turns. Invalid calls use a turn. An unsuccessful run saves its
 trace and exits without writing a label set. Keep traces and footage outside Git.
 
+Run the three live arms on the same manifest with the existing Falcon and Qwen endpoints.
+The teacher arm reads `INTEL_OPENROUTER_API_KEY` and requests a distillable route first.
+
+```bash
+for arm in falcon qwen teacher; do
+  timeout 45m python -m alive_labeler.pilot \
+    --arm "$arm" --data "$HOME/halo-meva-pilot/clips.json" \
+    --output "alive_labeler/traces/meva-$arm" \
+    --falcon-url "$FALCON_URL" --qwen-url "$MODEL_URL" || break
+done
+```
+
+All three arms send Falcon a copy of each requested frame with a maximum side of 512 px and
+cap each detection at 128 output tokens. Pi still receives the original keyframes. The runner
+scores missing submissions as empty labels and reports them separately. It scores precision
+at 50% recall only if the predictions reach that recall. The Falcon-only arm does not predict
+events. GPU cost estimates use measured wall time at $0.80 per L4-hour, excluding startup
+and idle time, plus reported OpenRouter charges when available. White Circle exports stay local.
+
+### Live pilot attempt
+
+On the five-clip pilot manifest, one Falcon smoke request for `person` on G336 keyframe 0
+returned six boxes and 592 input / 20 output tokens in 0.96 s with the 512 px and 128-token
+limits above. Two native-size requests timed out. The subsequent bounded Falcon + ByteTrack
+run also timed out waiting for a prediction response and completed zero clips; the Qwen and
+teacher arms were not started. There are no comparable five-clip scores or per-clip costs
+from this attempt.
+
 ## Classes and labels
 
 `--mode custom` is the default. It uses the manifest's definitions unless `--classes` points to

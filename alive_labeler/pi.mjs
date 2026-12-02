@@ -45,7 +45,9 @@ async function main() {
       pi.on("before_agent_start", () => ({ systemPrompt: config.system }));
       pi.on("message_end", (event) => {
         if (event.message.role === "assistant" && event.message.errorMessage) {
-          return { ...event.message, errorMessage: "Model request failed" };
+          const routeUnavailable = config.provider?.enforce_distillable_text &&
+            /no endpoints found|no available provider|no providers available|distillable|distillability/i.test(event.message.errorMessage);
+          return { ...event.message, errorMessage: routeUnavailable ? "Strict teacher route unavailable" : "Model request failed" };
         }
       });
       pi.on("tool_call", (event, ctx) => {
@@ -80,6 +82,9 @@ async function main() {
     })),
   });
   let turns = 0;
+  if (config.provider) {
+    session.agent.onPayload = (payload) => ({ ...payload, provider: config.provider });
+  }
   const stream = session.agent.streamFunction;
   session.agent.streamFunction = (...args) => {
     if (turns >= maxTurns) throw new Error("Turn limit reached");

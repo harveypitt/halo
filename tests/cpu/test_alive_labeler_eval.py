@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import shutil
@@ -5,14 +6,42 @@ import subprocess
 import sys
 
 import pytest
+from PIL import Image
 
 from alive_labeler.eval import evaluate
 from alive_labeler.falcon import Detection, falcon_detector, run_falcon
 from alive_labeler.metrics import score, score_events
 from alive_labeler.meva import extract_keyframes, load_events, load_tracks, video_dimensions
+from alive_labeler.pilot import no_teacher_route, review_usage
 
 BOX = [0.1, 0.1, 0.3, 0.3]
 OTHER = [0.5, 0.5, 0.8, 0.8]
+
+
+def test_pilot_accounts_for_model_and_detector_usage_and_router_cost():
+    messages = [
+        {"role": "toolResult", "toolName": "detect"},
+        {
+            "role": "assistant",
+            "usage": {
+                "input": 100,
+                "output": 30,
+                "cacheRead": 10,
+                "cacheWrite": 0,
+                "totalTokens": 140,
+                "cost": {"total": 0.001, "totalFromProvider": True},
+            },
+        },
+    ]
+    assert review_usage(messages, [Detection([], 50, 7)]) == {
+        "tool_calls": {"detect": 1},
+        "input_tokens": 160,
+        "output_tokens": 37,
+        "router_cost_usd": 0.001,
+    }
+    assert review_usage(messages, [Detection([], 50)])["output_tokens"] is None
+    assert no_teacher_route([{"role": "assistant", "errorMessage": "Strict teacher route unavailable"}])
+    assert not no_teacher_route([{"role": "assistant", "errorMessage": "Model request failed"}])
 
 
 def track(identifier, *frames, label="person", box=BOX, confidence=1.0):
@@ -150,6 +179,23 @@ def test_falcon_normalizes_wire_boxes_and_keeps_unknown_usage(monkeypatch, tmp_p
     assert falcon_detector("http://localhost/v1/predictions", api_key=api_key)(image, "person") == Detection(
         [{"box": BOX}], 12
     )
+
+
+def test_falcon_can_limit_detection_image_and_tokens(monkeypatch, tmp_path):
+    image = tmp_path / "frame.jpg"
+    Image.new("RGB", (100, 50)).save(image)
+
+    def respond(request, timeout):
+        payload = json.loads(request.data)
+        assert payload["max_tokens"] == 128
+        with Image.open(io.BytesIO(base64.b64decode(payload["image"]["base64"]))) as resized:
+            assert resized.size == (50, 25)
+        return io.BytesIO(b'{"image_width":50,"image_height":25,"masks":[]}')
+
+    monkeypatch.setattr("alive_labeler.falcon.urlopen", respond)
+    falcon_detector("http://localhost/v1/predictions", image_size=50, max_tokens=128)(image, "person")
+    with Image.open(image) as original:
+        assert original.size == (100, 50)
 
 
 def test_falcon_eval_filters_scores_and_records_clip_usage(tmp_path):

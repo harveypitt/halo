@@ -30,7 +30,7 @@ DESCRIPTIONS = {
 }
 
 
-def run_review(draft, output, *, url, model, mode, max_tokens=4096, context_window=32768):
+def run_review(draft, output, *, url, model, mode, max_tokens=4096, context_window=32768, provider=None):
     turn_cap = int(os.environ.get("ALIVE_LABELER_MAX_TURNS", "12"))
     if not 1 <= turn_cap <= 2**53 - 1:
         raise ValueError("ALIVE_LABELER_MAX_TURNS must be a positive safe integer")
@@ -44,6 +44,7 @@ def run_review(draft, output, *, url, model, mode, max_tokens=4096, context_wind
         "model": model,
         "contextWindow": context_window,
         "maxTokens": max_tokens,
+        "provider": provider,
         "system": SYSTEM,
         "sessionFile": str(output / "session.jsonl"),
         "tools": {name: {"description": DESCRIPTIONS[name], "parameters": schema} for name, schema in TOOLS.items()},

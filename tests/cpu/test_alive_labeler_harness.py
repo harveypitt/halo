@@ -210,8 +210,11 @@ def test_pi_session_images_tool_allowlist_and_exports(pi_installed, draft, model
         ]
     )
     output = tmp_path / "run"
-    assert run_review(draft, output, url=url, model="mock", mode="custom")["tracks"][0]["boxes"][0]["box"] == BOX
+    provider = {"require_parameters": True, "enforce_distillable_text": True}
+    labels = run_review(draft, output, url=url, model="mock", mode="custom", provider=provider)
+    assert labels["tracks"][0]["boxes"][0]["box"] == BOX
     assert len(requests) == 4
+    assert all(request["provider"] == provider for request in requests)
     assert requests[0]["messages"][0] == {"role": "system", "content": SYSTEM}
     assert {item["function"]["name"] for item in requests[0]["tools"]} == TOOLS.keys()
     assert [part["type"] for part in requests[0]["messages"][1]["content"]].count("image_url") == 2

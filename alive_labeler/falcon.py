@@ -1,8 +1,11 @@
 import base64
+import io
 import json
 from collections import defaultdict
 from dataclasses import dataclass
 from urllib.request import Request, urlopen
+
+from PIL import Image
 
 PROMPTS = {"person": "person", "vehicle": "motor vehicle", "bike": "bicycle, kick scooter or skateboard"}
 
@@ -14,13 +17,23 @@ class Detection:
     output_tokens: int | None = None
 
 
-def falcon_detector(endpoint, *, api_key=None):
+def falcon_detector(endpoint, *, api_key=None, image_size=None, max_tokens=None):
     def detect(image, prompt):
+        if image_size is None:
+            image_bytes = image.read_bytes()
+        else:
+            with Image.open(image) as picture:
+                picture.thumbnail((image_size, image_size))
+                buffer = io.BytesIO()
+                picture.convert("RGB").save(buffer, "JPEG")
+            image_bytes = buffer.getvalue()
         data = {
-            "image": {"base64": base64.b64encode(image.read_bytes()).decode()},
+            "image": {"base64": base64.b64encode(image_bytes).decode()},
             "query": prompt,
             "task": "detection",
         }
+        if max_tokens is not None:
+            data["max_tokens"] = max_tokens
         request = Request(endpoint, data=json.dumps(data).encode(), headers={"Content-Type": "application/json"})
         if api_key:
             request.add_unredirected_header("Authorization", f"Bearer {api_key}")
