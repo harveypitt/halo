@@ -137,6 +137,9 @@ def model_server():
             pass
 
         def do_POST(self):
+            if self.headers.get("Authorization") != "Bearer mock":
+                self.send_error(401)
+                return
             number = len(calls)
             calls.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
             name, args = responses[number] if number < len(responses) else ("validate", {})

@@ -30,7 +30,7 @@ async function main() {
     credentials: { async read() {}, async list() { return []; } },
   });
   runtime.registerProvider("alive-labeler", {
-    api: "openai-completions", baseUrl: config.url, apiKey: "ALIVE_LABELER_API_KEY",
+    api: "openai-completions", baseUrl: config.url, apiKey: "$ALIVE_LABELER_API_KEY",
     models: [{
       id: config.model, name: config.model, input: ["text", "image"], reasoning: false,
       contextWindow: config.contextWindow, maxTokens: config.maxTokens,
