@@ -26,7 +26,11 @@ def trace_messages(entries):
         parts = message["content"]
         if isinstance(parts, str):
             parts = [{"type": "text", "text": parts}]
-        text = "".join(part["text"] for part in parts if part["type"] == "text")
+        text = (
+            "\n".join(part["text"] for part in parts if part["type"] == "text")
+            if role == "toolResult"
+            else "".join(part["text"] for part in parts if part["type"] == "text")
+        )
         images = [
             {"type": "image", "image": f"data:{part['mimeType']};base64,{part['data']}"}
             for part in parts
@@ -80,7 +84,7 @@ def white_circle_row(session):
             part["text"]
             for entry in reversed(entries[1:])
             if (message := entry.get("message", {})).get("toolName") == "submit" and not message["isError"]
-            for part in message["content"]
+            for part in message["content"][:1]
             if part["type"] == "text"
         ),
         None,

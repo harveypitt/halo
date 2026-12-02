@@ -11,7 +11,7 @@ from alive_labeler.metrics import score, score_events
 from alive_labeler.taxonomy import MEVA_FROM_COCO
 
 
-def evaluate(manifest, predict, recall_target, seed, *, reviewed=None):
+def evaluate(manifest, predict, recall_target, seed, *, reviewed=None, stationary_ignore=False):
     data = json.loads(manifest.read_text())
     if data["schema_version"] != 1 or not data["clips"] or not data["classes"]:
         raise ValueError("expected a nonempty version 1 clip manifest")
@@ -47,6 +47,15 @@ def evaluate(manifest, predict, recall_target, seed, *, reviewed=None):
     )
     return {
         **score(truth, predictions, classes, recall_target),
+        **(
+            {
+                "map_at_0_5_stationary_ignore": score(
+                    truth, predictions, classes, recall_target, ignore_stationary=True
+                )["map_at_0_5"]
+            }
+            if stationary_ignore
+            else {}
+        ),
         **({"events": score_events(event_truth, event_predictions)} if event_truth else {}),
         "seed": seed,
         "clips": len(per_clip),
@@ -90,6 +99,9 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--matched-recall", type=float, default=0.5)
     parser.add_argument("--threshold", type=float, default=0.5)
+    parser.add_argument(
+        "--stationary-ignore", action="store_true", help="Also report AP ignoring unmatched stationary predictions"
+    )
     parser.add_argument("--falcon-url", help="Existing Falcon Perception /v1/predictions URL")
     parser.add_argument("--reviews", type=Path, help="Directory holding one Pi review subdirectory per clip ID")
     args = parser.parse_args()
@@ -109,7 +121,14 @@ def main() -> None:
     def reviewed(clip_id, classes):
         return reviewed_prediction(args.reviews / clip_id, classes)
 
-    result = evaluate(args.data, predict, args.matched_recall, args.seed, reviewed=reviewed if args.reviews else None)
+    result = evaluate(
+        args.data,
+        predict,
+        args.matched_recall,
+        args.seed,
+        reviewed=reviewed if args.reviews else None,
+        stationary_ignore=args.stationary_ignore,
+    )
     result.update(model=args.model, threshold=args.threshold)
     print(json.dumps(result, indent=2, allow_nan=False))  # noqa: T201
 

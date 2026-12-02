@@ -19,6 +19,10 @@ async function main() {
   const config = await receive();
   const maxTurns = Number(process.env.ALIVE_LABELER_MAX_TURNS ?? "12");
   if (!Number.isSafeInteger(maxTurns) || maxTurns < 1) throw new Error("invalid turn limit");
+  const guided = config.harness === "guided";
+  const toolLimit = guided ? 8 : 16;
+  let turns = 0;
+  let calls = 0;
   const cwd = process.cwd();
   const manager = SessionManager.inMemory(cwd);
   const settings = SettingsManager.inMemory({
@@ -43,17 +47,36 @@ async function main() {
     disabledBuiltinExtensions: ["mcp"],
     extensionFactories: [(pi) => {
       pi.on("before_agent_start", () => ({ systemPrompt: config.system }));
-      pi.on("message_end", (event) => {
+      pi.on("message_end", async (event) => {
+        if (event.message.role === "assistant" || event.message.role === "toolResult") {
+          await rpc("capture");
+        }
+        if (event.message.role === "toolResult") {
+          const turns_remaining = maxTurns - turns;
+          const budget = { turns_remaining };
+          if (guided && turns_remaining === 2) {
+            budget.next = "Finish with one batched edit to resolve pending boxes and set scene_analysis, then submit.";
+          }
+          return { message: {
+            ...event.message,
+            content: [...event.message.content, { type: "text", text: JSON.stringify(budget) }],
+          } };
+        }
         if (event.message.role === "assistant" && event.message.errorMessage) {
           const routeUnavailable = config.provider?.enforce_distillable_text &&
             /no endpoints found|no available provider|no providers available|distillable|distillability/i.test(event.message.errorMessage);
-          return { ...event.message, errorMessage: routeUnavailable ? "Strict teacher route unavailable" : "Model request failed" };
+          return { message: {
+            ...event.message,
+            errorMessage: routeUnavailable ? "Strict teacher route unavailable" : "Model request failed",
+          } };
         }
       });
-      pi.on("tool_call", (event, ctx) => {
-        const assistant = ctx.sessionManager.getLeafEntry()?.message;
-        if (assistant?.content.filter((part) => part.type === "toolCall").length !== 1) {
-          return { block: true, reason: "Call exactly one annotation tool per turn." };
+      pi.on("tool_call", () => {
+        if (turns === 1) {
+          return { block: true, reason: "First describe what you see across the keyframes without tools." };
+        }
+        if (++calls > toolLimit) {
+          return { block: true, reason: `Tool limit: at most ${toolLimit} calls per turn.` };
         }
       });
       pi.on("turn_end", async (event) => {
@@ -81,16 +104,17 @@ async function main() {
       },
     })),
   });
-  let turns = 0;
-  if (config.provider) {
-    session.agent.onPayload = (payload) => ({
-      ...payload, provider: config.provider, reasoning: { enabled: false },
-    });
-  }
+  session.agent.toolExecution = "sequential";
+  session.agent.onPayload = (payload) => ({
+    ...payload,
+    ...(config.provider ? { provider: config.provider, reasoning: { enabled: false } } : {}),
+    ...(turns === 1 ? { tool_choice: "none" } : {}),
+  });
   const stream = session.agent.streamFunction;
   session.agent.streamFunction = (...args) => {
     if (turns >= maxTurns) throw new Error("Turn limit reached");
     turns += 1;
+    calls = 0;
     return stream(...args);
   };
   const finishTurn = session.agent.finishTurn;
@@ -99,6 +123,7 @@ async function main() {
     if (turns >= maxTurns || turn.toolResults.some((result) => result.toolName === "submit" && !result.isError)) {
       return { action: "end" };
     }
+    if (turns === 1) return { action: "continue" };
     return decision;
   };
   try {
@@ -107,6 +132,7 @@ async function main() {
     const entries = [manager.getHeader(), ...manager.getBranch()];
     entries[0].annotationSystemPrompt = config.system;
     entries[0].annotationTools = config.tools;
+    entries[0].annotationHarness = config.harness;
     writeFileSync(config.sessionFile, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
     session.dispose();
   }

@@ -9,7 +9,7 @@ from alive_labeler.draft import Draft
 from alive_labeler.eval import evaluate
 from alive_labeler.export import selected_trace, white_circle_row
 from alive_labeler.falcon import falcon_detector, run_falcon
-from alive_labeler.review import run_review
+from alive_labeler.review import harness_mode, run_review
 
 QWEN = "Qwen/Qwen3-VL-4B-Instruct"
 TEACHER = "qwen/qwen3.5-397b-a17b"
@@ -90,7 +90,7 @@ def review_clip(frames, times, classes, detect, output, *, url, model, provider=
     return prediction
 
 
-def run_pilot(manifest, directory, *, arm, detect, qwen_url=None, l4_rate=0.8):
+def run_pilot(manifest, directory, *, arm, detect, qwen_url=None, qwen_model=QWEN, qwen_rate=1.0):
     data = json.loads(manifest.read_text())
     clips = data["clips"]
     directory.mkdir(parents=True, exist_ok=False)
@@ -116,7 +116,7 @@ def run_pilot(manifest, directory, *, arm, detect, qwen_url=None, l4_rate=0.8):
             write_json(output / "detections.json", detection_log)
         else:
             times = [f["time_s"] for f in clip["frames"]]
-            url, model = (OPENROUTER, TEACHER) if arm == "teacher" else (qwen_url, QWEN)
+            url, model = (OPENROUTER, TEACHER) if arm == "teacher" else (qwen_url, qwen_model)
             result = review_clip(
                 frames,
                 times,
@@ -139,16 +139,17 @@ def run_pilot(manifest, directory, *, arm, detect, qwen_url=None, l4_rate=0.8):
     started = monotonic()
     results = dict(run(clip) for clip in clips)
     wall_s = monotonic() - started
-    summary = evaluate(manifest, None, 0.5, 0, reviewed=lambda clip, _: results[clip])
+    summary = evaluate(manifest, None, 0.5, 0, reviewed=lambda clip, _: results[clip], stationary_ignore=True)
     router_cost = usage_total([r["router_cost_usd"] for r in results.values()]) if arm == "teacher" else 0.0
-    instances = 2 if arm == "qwen" else 1
-    gpu_cost = wall_s * l4_rate * instances / 3600
+    gpu_cost = wall_s * (0.8 + (qwen_rate if arm == "qwen" else 0)) / 3600
     summary.update(
         arm=arm,
+        model={"qwen": qwen_model, "teacher": TEACHER}.get(arm),
+        harness=harness_mode() if arm != "falcon" else None,
         max_turns=int(os.environ.get("ALIVE_LABELER_MAX_TURNS", "12")) if arm != "falcon" else None,
         valid_submissions=sum(p["submitted"] for p in results.values()) if arm != "falcon" else None,
         wall_seconds=wall_s,
-        estimated_l4_instance_hours=wall_s * instances / 3600,
+        estimated_l4_instance_hours=wall_s / 3600,
         estimated_gpu_cost_usd=gpu_cost,
         router_reported_cost_usd=router_cost,
         estimated_cost_per_clip_usd=(router_cost + gpu_cost) / len(results) if router_cost is not None else None,
@@ -165,13 +166,23 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--falcon-url", required=True)
     parser.add_argument("--qwen-url")
+    parser.add_argument("--qwen-model", default=QWEN)
+    parser.add_argument("--qwen-rate", type=float, default=1.0, help="Qwen endpoint USD per hour")
     args = parser.parse_args()
     if args.arm == "qwen" and not args.qwen_url:
         parser.error("--qwen-url is required for the qwen arm")
     detect = falcon_detector(
         args.falcon_url, api_key=os.environ["ALIVE_LABELER_FALCON_API_KEY"], image_size=512, max_tokens=128
     )
-    run_pilot(args.data, args.output, arm=args.arm, detect=detect, qwen_url=args.qwen_url)
+    run_pilot(
+        args.data,
+        args.output,
+        arm=args.arm,
+        detect=detect,
+        qwen_url=args.qwen_url,
+        qwen_model=args.qwen_model,
+        qwen_rate=args.qwen_rate,
+    )
 
 
 if __name__ == "__main__":

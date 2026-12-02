@@ -1,9 +1,22 @@
 from collections import defaultdict
-from itertools import accumulate, groupby, pairwise
+from itertools import accumulate, combinations, groupby, pairwise
+from math import hypot
 
 from scipy.optimize import linear_sum_assignment
 
 IOU_THRESHOLD = 0.5
+STATIONARY_DISPLACEMENT = 0.25
+
+
+def track_motion(boxes):
+    if len(boxes) < 2:
+        return "moving"
+    for a, b in combinations((item["box"] for item in boxes), 2):
+        dx = (a[0] + a[2] - b[0] - b[2]) / (a[2] - a[0] + b[2] - b[0])
+        dy = (a[1] + a[3] - b[1] - b[3]) / (a[3] - a[1] + b[3] - b[1])
+        if hypot(dx, dy) > STATIONARY_DISPLACEMENT:
+            return "moving"
+    return "stationary"
 
 
 def iou(a, b):
@@ -22,17 +35,19 @@ def _observations(tracks_by_clip):
     return by_class
 
 
-def _ranked_matches(truth, predictions):
+def _ranked_matches(truth, predictions, stationary):
     by_frame = defaultdict(dict)
     for frame, track, item in truth:
         by_frame[frame][track] = item["box"]
     ranked = []
-    for frame, _, item in sorted(predictions, key=lambda row: -row[2].get("score", 1.0)):
+    for frame, prediction_id, item in sorted(predictions, key=lambda row: -row[2].get("score", 1.0)):
         candidates = by_frame[frame]
         overlap, track = max(((iou(item["box"], box), track) for track, box in candidates.items()), default=(0, None))
         matched = overlap >= IOU_THRESHOLD
         if matched:
             del candidates[track]
+        elif prediction_id in stationary:
+            continue
         ranked.append((item.get("score", 1.0), int(matched)))
     return ranked
 
@@ -83,15 +98,22 @@ def _id_matches(truth, predictions):
     return score
 
 
-def score(truth, predictions, classes, recall_target):
+def score(truth, predictions, classes, recall_target, *, ignore_stationary=False):
     actual, inferred = _observations(truth), _observations(predictions)
-    ranked = {label: _ranked_matches(actual[label], inferred[label]) for label in classes}
+    stationary = {
+        (clip, track["id"])
+        for clip, tracks in predictions.items()
+        for track in tracks
+        if ignore_stationary and track_motion(track["boxes"]) == "stationary"
+    }
+    ranked = {label: _ranked_matches(actual[label], inferred[label], stationary) for label in classes}
     per_class_ap = {
         label: _average_precision(ranked[label], len(actual[label])) if actual[label] else None for label in classes
     }
     aps = [ap for ap in per_class_ap.values() if ap is not None]
     pooled = sorted((row for rows in ranked.values() for row in rows), key=lambda row: -row[0])
     positives = sum(len(actual[label]) for label in classes)
+    proposals = sum(len(inferred[label]) for label in classes)
     hits = sum(matched for _, matched in pooled)
     idtp = sum(_id_matches(actual[label], inferred[label]) for label in classes)
     return {
@@ -101,7 +123,7 @@ def score(truth, predictions, classes, recall_target):
         "recall": hits / positives if positives else None,
         "matched_recall_target": recall_target,
         "precision_at_matched_recall": _best_precision_at_recall(_curve(pooled), positives, recall_target),
-        "idf1": 2 * idtp / (positives + len(pooled)) if positives or pooled else None,
+        "idf1": 2 * idtp / (positives + proposals) if positives or proposals else None,
     }
 
 

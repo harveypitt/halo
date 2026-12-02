@@ -7,6 +7,8 @@ from urllib.request import Request, urlopen
 
 from PIL import Image
 
+from alive_labeler.metrics import track_motion
+
 PROMPTS = {"person": "person", "vehicle": "motor vehicle", "bike": "bicycle, kick scooter or skateboard"}
 
 
@@ -95,7 +97,7 @@ def run_falcon(frames, classes, detect, *, threshold=0.5, track=byte_track):
             usage.append(result)
             observations.append([box for box in result.boxes if box.get("score", 1.0) >= threshold])
         tracks.extend(
-            {"id": f"{label}:{track_id}", "class": label, "boxes": boxes}
+            {"id": f"{label}:{track_id}", "class": label, "boxes": boxes, "motion": track_motion(boxes)}
             for track_id, boxes in track(observations).items()
         )
     return {

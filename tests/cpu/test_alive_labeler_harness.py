@@ -19,6 +19,7 @@ from alive_labeler.taxonomy import ACTIVITIES, class_catalog
 BOX = [0.1, 0.2, 0.4, 0.8]
 OTHER = [0.5, 0.2, 0.7, 0.8]
 CLASSES = {"person": "A visible human.", "bike": "A bicycle."}
+DETECT = {"requests": [{"frame": 0, "prompt": {"class": "person", "text": "pedestrian"}}]}
 SCENE = {
     "title": "Person — near gate",
     "summary": "One person stands near the gate.",
@@ -53,7 +54,7 @@ def draft(tmp_path):
 
 def test_draft_edits_are_atomic_and_track_repairs_are_validated(draft):
     call = draft.call
-    call("detect", {"frame": 0, "prompt": {"class": "person", "text": "pedestrian"}})
+    call("detect", DETECT)
     with pytest.raises(InvalidCall, match="unknown observation"):
         call("edit", {"ops": [{"op": "accept", "id": "1"}, {"op": "reject", "id": "9"}]})
     assert draft.state["observations"]["1"]["status"] == "pending"
@@ -87,7 +88,12 @@ def test_draft_edits_are_atomic_and_track_repairs_are_validated(draft):
     assert call("validate", {}) == {"valid": True}
     result = call("submit", {})
     assert result["tracks"] == [
-        {"id": "byte:person:8", "class": "person", "boxes": [{"frame": 0, "box": BOX}, {"frame": 1, "box": OTHER}]}
+        {
+            "id": "byte:person:8",
+            "class": "person",
+            "boxes": [{"frame": 0, "box": BOX}, {"frame": 1, "box": OTHER}],
+            "motion": "moving",
+        }
     ]
     assert result["events"] == [event]
     assert result["scene_analysis"] == SCENE
@@ -116,8 +122,8 @@ def test_views_render_without_changing_source_or_draft(draft):
     source = draft.frames[0].read_bytes()
     draft.call("edit", {"ops": [{"op": "add", "frame": 0, "class": "person", "box": BOX}]})
     revision = draft.state["revision"]
-    frame = draft.call("view", {"frame": 0})["image"]
-    crop = draft.call("view", {"track": "1"})["image"]
+    frame = draft.call("view_frame", {"frame": 0})["image"]
+    crop = draft.call("view_track", {"track": "1"})["image"]
     with Image.open(io.BytesIO(base64.b64decode(frame["data"]))) as image:
         assert image.size == (96, 96)
         assert image.getpixel((10, 20)) != (0, 0, 255)
@@ -142,7 +148,21 @@ def model_server():
                 return
             number = len(calls)
             calls.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
-            name, args = responses[number] if number < len(responses) else ("validate", {})
+            response = responses[number] if number < len(responses) else ("validate", {})
+            choices = [response] if isinstance(response, tuple) else response
+            delta = {"role": "assistant"}
+            if isinstance(response, str):
+                delta["content"] = response
+            else:
+                delta["tool_calls"] = [
+                    {
+                        "index": index,
+                        "id": f"call-{number}-{index}",
+                        "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(args)},
+                    }
+                    for index, (name, args) in enumerate(choices)
+                ]
             chunk = {
                 "id": f"response-{number}",
                 "object": "chat.completion.chunk",
@@ -151,18 +171,8 @@ def model_server():
                 "choices": [
                     {
                         "index": 0,
-                        "finish_reason": "tool_calls",
-                        "delta": {
-                            "role": "assistant",
-                            "tool_calls": [
-                                {
-                                    "index": 0,
-                                    "id": f"call-{number}",
-                                    "type": "function",
-                                    "function": {"name": name, "arguments": json.dumps(args)},
-                                }
-                            ],
-                        },
+                        "finish_reason": "stop" if isinstance(response, str) else "tool_calls",
+                        "delta": delta,
                     }
                 ],
             }
@@ -194,8 +204,9 @@ def test_pi_session_images_tool_allowlist_and_exports(pi_installed, draft, model
     url, requests, responses = model_server
     responses.extend(
         [
-            ("detect", {"frame": 0, "prompt": {"class": "person", "text": "pedestrian"}}),
-            ("view", {"frame": 0}),
+            "A person is visible in the frames.",
+            ("detect", DETECT),
+            ("view_frame", {"frame": 0}),
             (
                 "edit",
                 {
@@ -213,14 +224,15 @@ def test_pi_session_images_tool_allowlist_and_exports(pi_installed, draft, model
     provider = {"require_parameters": True, "enforce_distillable_text": True}
     labels = run_review(draft, output, url=url, model="mock", mode="custom", provider=provider)
     assert labels["tracks"][0]["boxes"][0]["box"] == BOX
-    assert len(requests) == 4
+    assert len(requests) == 5
+    assert requests[0]["tool_choice"] == "none"
     assert all(request["provider"] == provider for request in requests)
     assert all(request["reasoning"] == {"enabled": False} for request in requests)
     assert requests[0]["messages"][0] == {"role": "system", "content": SYSTEM}
     assert {item["function"]["name"] for item in requests[0]["tools"]} == TOOLS.keys()
     assert [part["type"] for part in requests[0]["messages"][1]["content"]].count("image_url") == 2
-    tool, synthetic = requests[2]["messages"][-2:]
-    assert tool["role"] == "tool" and tool["tool_call_id"] == "call-1"
+    tool, synthetic = requests[3]["messages"][-2:]
+    assert tool["role"] == "tool" and tool["tool_call_id"] == "call-2-0"
     assert synthetic["role"] == "user" and synthetic["content"][-1]["type"] == "image_url"
     session = output / "session.jsonl"
     entries = [json.loads(line) for line in session.read_text().splitlines()]
@@ -231,13 +243,13 @@ def test_pi_session_images_tool_allowlist_and_exports(pi_installed, draft, model
     row = halo_row(session)
     messages = json.loads(row["conversation"])
     assert [part["type"] for part in messages[1]["content"]] == ["text", "image", "image"]
-    view = next(i for i, message in enumerate(messages) if message.get("name") == "view")
+    view = next(i for i, message in enumerate(messages) if message.get("name") == "view_frame")
     assert messages[view + 1]["content"][-1]["image"] == synthetic["content"][-1]["image_url"]["url"]
     assert json.loads(white_circle_row(session)["final_answer"])["scene_analysis"] == SCENE
     assert "data:image" not in json.dumps(white_circle_row(session))
     (output / "labels.json").write_text(white_circle_row(session)["final_answer"])
     scored = reviewed_prediction(output, CLASSES)
-    assert scored["tool_calls"] == {"detect": 1, "view": 1, "edit": 1, "submit": 1}
+    assert scored["tool_calls"] == {"detect": 1, "view_frame": 1, "edit": 1, "submit": 1}
     assert scored["scene_analysis"] == SCENE
 
 
@@ -250,7 +262,7 @@ def test_pi_stops_at_host_turn_cap(pi_installed, draft, model_server, tmp_path, 
 
 def test_pi_aborts_after_first_failed_falcon_request(pi_installed, draft, model_server, tmp_path):
     url, requests, responses = model_server
-    responses.append(("detect", {"frame": 0, "prompt": {"class": "person", "text": "pedestrian"}}))
+    responses.extend(["A person is visible.", ("detect", DETECT)])
 
     def detect(frame, prompt):
         raise FalconRequestError(f"{frame.name}: {prompt}")
@@ -258,7 +270,47 @@ def test_pi_aborts_after_first_failed_falcon_request(pi_installed, draft, model_
     draft.detector = detect
     with pytest.raises(FalconRequestError, match="pedestrian"):
         run_review(draft, tmp_path / "failed", url=url, model="mock", mode="custom")
-    assert len(requests) == 1
+    assert len(requests) == 2
+
+
+@pytest.mark.parametrize(("mode", "limit"), [("guided", 8), ("loose", 16)])
+def test_pi_tool_cap_and_turn_budget(pi_installed, draft, model_server, tmp_path, monkeypatch, mode, limit):
+    url, _, responses = model_server
+    monkeypatch.setenv("ALIVE_LABELER_HARNESS", mode)
+    monkeypatch.setenv("ALIVE_LABELER_MAX_TURNS", "4")
+    responses.extend(
+        [
+            ("detect", DETECT),
+            [
+                ("detect", {"requests": [DETECT["requests"][0], {**DETECT["requests"][0], "frame": 1}]}),
+                ("edit", {"ops": [{"op": "accept", "id": "3"}]}),
+            ]
+            + [("track", {})] * (limit - 1),
+            "Done",
+        ]
+    )
+    output = tmp_path / mode
+    assert run_review(draft, output, url=url, model="mock", mode="custom") is None
+    assert len(draft.detections) == 2
+    assert draft.state["observations"]["3"]["status"] == "accepted"
+    messages = [
+        entry.get("message", {}) for entry in map(json.loads, (output / "session.jsonl").read_text().splitlines())
+    ]
+    results = [message for message in messages if message.get("role") == "toolResult"]
+    assert [result["isError"] for result in results] == [True] + [False] * limit + [True]
+    entries = [
+        entry
+        for entry in map(json.loads, (output / "session.jsonl").read_text().splitlines())
+        if entry.get("message", {}).get("role") == "toolResult"
+    ]
+    assert [
+        json.loads((output / "snapshots" / f"{entry['id']}.json").read_text())["revision"] for entry in entries[:3]
+    ] == [0, 1, 2]
+    assert json.loads(results[0]["content"][-1]["text"])["turns_remaining"] == 3
+    for result in results[1:]:
+        budget = json.loads(result["content"][-1]["text"])
+        assert budget["turns_remaining"] == 2
+        assert ("next" in budget) == (mode == "guided")
 
 
 if __name__ == "__main__":

@@ -134,7 +134,7 @@ without a counterpart. COCO cannot represent every MEVA subtype (e.g. kick scoot
 the default custom MEVA definitions for exact coverage and the same taxonomy as the Falcon baseline.
 
 Submitted labels have a `schema_version`, `tracks`, `scene_analysis`, and `events`. Tracks have an
-ID, class and boxes. Each box has a zero-based keyframe index, normalized original-frame
+ID, class, boxes and a `motion` label. Each box has a zero-based keyframe index, normalized original-frame
 `[x0, y0, x1, y1]` coordinates and an optional detector score.
 
 `scene_analysis` matches intel-v1's 12 fields: `title`, `summary`, `level`, `level_reason`,
@@ -150,12 +150,19 @@ listed evidence frame. Scene levels do not add event types.
 
 ## Tools
 
+Set `ALIVE_LABELER_HARNESS=guided` (default) or `loose`. Both modes start with a text-only
+description of the keyframes to ground subsequent detection queries. Both execute calls in order,
+return the remaining turn count, and stop at `ALIVE_LABELER_MAX_TURNS` (default 12).
+Guided allows eight tool calls per turn and prompts for one final edit and submit with two turns
+left. Loose omits the step guidance and allows up to 16 calls per turn as a safety limit.
+
 | Tool | Arguments and result |
 |---|---|
-| `detect` | A frame and `prompt: {class, text}`. Returns the draft with numbered pending observations. |
-| `view` | Either `frame` or `track`. Returns a numbered FFmpeg overlay (yellow pending, green accepted, red rejected) or a crop strip in frame order. |
+| `detect` | `requests`: 1–16 `{frame, prompt: {class, text}}` pairs. Calls Falcon serially and returns the draft with numbered pending observations. |
+| `view_frame` | A `frame` index. Returns a numbered FFmpeg overlay (yellow pending, green accepted, red rejected). |
+| `view_track` | A `track` ID. Returns a crop strip in frame order. |
 | `edit` | An atomic `ops` list. Use `accept`, `reject`, `relabel` and `fix_box` on observation IDs; `merge` and `split` on tracks; `add` for missed boxes. Use `set_scene` and `set_events` to replace those fields. |
-| `track` | No arguments. Reassociates accepted boxes by class, replacing groupings; run it before manual track repairs and assigning event actors. |
+| `track` | No arguments. Reassociates existing accepted boxes by class and does not fill missing frames. Replaces groupings; run it before manual track repairs and assigning event actors. |
 | `validate` | No arguments. Checks the draft without submitting it. |
 | `submit` | No arguments. Returns the validated labels and ends the review. |
 
@@ -198,7 +205,31 @@ python -m alive_labeler.eval --model pi --data "$HOME/halo-meva-pilot/clips.json
   --reviews "$HOME/halo-meva-reviews"
 ```
 
-Object metrics include mAP@0.5, precision at matched recall and IDF1. The Pi eval reports calls and
+**Recall at IoU 0.5 against annotated MEVA tracks is the headline object metric.** MEVA annotates
+tracks during labeled activities, not every moving or stationary object in the frame. Precision
+and mAP against MEVA are indicative only; a real object outside an annotated activity may count
+as an unmatched prediction. A single frame cannot establish motion.
+
+`--stationary-ignore` also reports mAP without penalizing unmatched stationary predictions.
+A track is stationary if it has at least two boxes and no pair of centers is farther than 0.25
+in Euclidean distance after normalizing horizontal and vertical movement by the pair's mean
+box width and height. Single-box tracks are not exempt; their `motion` is reported as `moving`,
+which here means not shown to be stationary. Matches and recall are unchanged. The relaxed
+score is a diagnostic, not a replacement for exhaustive hand labels.
+
+Create the hand-labeling package from cached Falcon detections:
+
+```bash
+python -m alive_labeler.coco_export --data "$HOME/halo-meva-pilot/clips.json" \
+  --detections alive_labeler/traces/live-meva-serial-falcon \
+  --output "$HOME/halo-meva-pilot/falcon-prelabels.coco.zip"
+```
+
+The package contains flat JPEG filenames, `_annotations.coco.json` and CC BY 4.0 attribution.
+The dashboard gallery importer accepts individual images with COCO metadata for tags only; it
+does not import bounding boxes. The pre-labels are available to a COCO-compatible annotation tool.
+
+The Pi eval reports calls and
 model tokens from the session; detector tokens are separate from model inference. For events, score
 micro precision/recall/F1 over unique (clip, activity, keyframe) labels only on the union of sampled
 annotated MEVA windows. The score does not evaluate actor association or mark unlabeled frames as

@@ -4,13 +4,15 @@ import json
 import shutil
 import subprocess
 import sys
+from zipfile import ZipFile
 
 import pytest
 from PIL import Image
 
+from alive_labeler.coco_export import export_coco
 from alive_labeler.eval import evaluate
 from alive_labeler.falcon import Detection, FalconRequestError, falcon_detector, run_falcon
-from alive_labeler.metrics import score, score_events
+from alive_labeler.metrics import score, score_events, track_motion
 from alive_labeler.meva import extract_keyframes, load_events, load_tracks, video_dimensions
 from alive_labeler.pilot import no_teacher_route, review_usage
 
@@ -119,6 +121,44 @@ def test_metrics_include_duplicate_and_absent_class_false_positives():
     assert result["recall"] == 1
     assert result["idf1"] == pytest.approx(4 / 8)
     assert score(truth, {"a": [track("wrong", 0, box=OTHER)]}, ["person"], 0.5)["precision_at_matched_recall"] is None
+
+
+def test_coco_export_preserves_images_and_scales_falcon_prelabels(tmp_path):
+    image_path = tmp_path / "frame.png"
+    Image.new("RGB", (20, 40)).save(image_path)
+    manifest = tmp_path / "clips.json"
+    manifest.write_text(
+        json.dumps({"classes": {"person": "human"}, "clips": [{"id": "clip", "frames": [{"file": "frame.png"}]}]})
+    )
+    clip = tmp_path / "clip"
+    clip.mkdir()
+    (clip / "detections.json").write_text(
+        json.dumps([{"frame": 0, "prompt": "person", "boxes": [{"box": [0.25, 0.25, 0.75, 0.75]}]}])
+    )
+    output = tmp_path / "export.zip"
+    assert export_coco(manifest, tmp_path, output) == (1, 1)
+    with ZipFile(output) as archive:
+        assert archive.read("clip-000.png") == image_path.read_bytes()
+        assert b"CC BY 4.0" in archive.read("ATTRIBUTION.txt")
+        labels = json.loads(archive.read("_annotations.coco.json"))
+    assert labels["images"][0]["file_name"] == "clip-000.png"
+    assert labels["annotations"][0]["bbox"] == [5, 10, 10, 20]
+
+
+def test_stationary_ignore_preserves_matches_and_recall():
+    object_box = [0.0, 0.0, 0.25, 0.25]
+    boxes = [{"frame": i, "box": object_box} for i in range(3)]
+    assert track_motion(boxes) == "stationary"
+    assert track_motion(boxes[:1]) == "moving"
+    assert track_motion([boxes[0], {**boxes[1], "box": [0.5, 0, 0.75, 0.25]}, boxes[-1]]) == "moving"
+    reference = {"clip": [{"class": "person", "id": "one", "boxes": boxes[:2]}]}
+    predicted = {"clip": [{"class": "person", "id": "two", "boxes": boxes}]}
+    strict = score(reference, predicted, ["person"], 0.5)
+    ignored = score(reference, predicted, ["person"], 0.5, ignore_stationary=True)
+    assert strict["map_at_0_5"] == 2 / 3
+    assert ignored["map_at_0_5"] == 1
+    assert ignored["recall"] == strict["recall"] == 1
+    assert ignored["idf1"] == strict["idf1"]
 
 
 def test_equal_confidences_form_one_recall_operating_point():

@@ -4,6 +4,7 @@ from math import isfinite
 
 from alive_labeler.falcon import byte_track
 from alive_labeler.media import crop_strip, frame_overlay, image_block
+from alive_labeler.metrics import track_motion
 from alive_labeler.taxonomy import ACTIVITIES
 
 TEXT = {"type": "string", "minLength": 1}
@@ -52,7 +53,10 @@ EVENT = obj(
     }
 )
 OBSERVATION = obj({"frame": FRAME, "box": BOX, "score": SCORE}, ("score",))
-TRACK = obj({"id": TEXT, "class": TEXT, "boxes": array(OBSERVATION, 1)})
+TRACK = obj(
+    {"id": TEXT, "class": TEXT, "boxes": array(OBSERVATION, 1), "motion": {**TEXT, "enum": ["stationary", "moving"]}},
+    ("motion",),
+)
 EDIT_FIELDS = {
     "accept": ("id",),
     "reject": ("id",),
@@ -75,8 +79,16 @@ EDIT_VALUES = {
     "events": array(EVENT),
 }
 TOOLS = {
-    "detect": obj({"frame": FRAME, "prompt": obj({"class": TEXT, "text": TEXT})}),
-    "view": obj({"frame": FRAME, "track": TEXT}, ("frame", "track")),
+    "detect": obj(
+        {
+            "requests": {
+                **array(obj({"frame": FRAME, "prompt": obj({"class": TEXT, "text": TEXT})}), 1),
+                "maxItems": 16,
+            },
+        }
+    ),
+    "view_frame": obj({"frame": FRAME}),
+    "view_track": obj({"track": TEXT}),
     "edit": obj(
         {
             "ops": array(
@@ -282,6 +294,8 @@ class Draft:
         state = self.state
         tracks = self._tracks(state)
         validate_tracks(tracks, len(self.frames), self.classes)
+        for track in tracks:
+            track["motion"] = track_motion(track["boxes"])
         if any(item["status"] == "pending" for item in state["observations"].values()):
             raise InvalidCall("accept or reject all pending observations")
         scene = state["scene_analysis"]
@@ -310,10 +324,8 @@ class Draft:
         if self.submitted or name not in TOOLS:
             raise InvalidCall("task is finished or tool is unknown")
         check(args, TOOLS[name])
-        if name == "view":
-            if len(args) != 1:
-                raise InvalidCall("view needs exactly one of frame or track")
-            if "frame" in args:
+        if name in ("view_frame", "view_track"):
+            if name == "view_frame":
                 frame = args["frame"]
                 image = self.overlay(
                     self._frame(frame),
@@ -329,12 +341,16 @@ class Draft:
 
         state = deepcopy(self.state)
         if name == "detect":
-            prompt = args["prompt"]
-            self._class(prompt["class"])
-            result = self.detector(self._frame(args["frame"]), prompt["text"])
-            self.detections.append(result)
-            for item in result.boxes:
-                self._new(state, args["frame"], prompt["class"], item["box"], "pending", item.get("score"))
+            requests = args["requests"]
+            for request in requests:
+                self._frame(request["frame"])
+                self._class(request["prompt"]["class"])
+            for request in requests:
+                frame, prompt = request["frame"], request["prompt"]
+                result = self.detector(self._frame(frame), prompt["text"])
+                self.detections.append(result)
+                for item in result.boxes:
+                    self._new(state, frame, prompt["class"], item["box"], "pending", item.get("score"))
         elif name == "track":
             self._track(state)
             validate_tracks(self._tracks(state), len(self.frames), self.classes)
