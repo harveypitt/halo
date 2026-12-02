@@ -281,6 +281,61 @@ Costs include provider-reported teacher usage and estimated Falcon time at $0.80
 for the run's wall time, plus A10G time at $1/hour for the 4B arms. They exclude startup
 and idle charges and are not invoice totals.
 
+### Gemini Neon comparison
+
+Raw Gemini 4 Neon matched 122 of 215 MEVA boxes (56.74% recall), compared with
+Falcon + ByteTrack's 68 and raw Qwen 4B's 57. With the procedure tools, Gemini
+ran the full 24-query Falcon batch on all ten sessions but submitted only three,
+two of them on G420, which has no annotated boxes.
+
+| Arm | Submitted out of 5 | MEVA recall | Strict mAP@0.5 | Stationary-ignore mAP@0.5 | Precision at 50% recall | IDF1 | Event F1 | Calls / clip | Tokens / clip | USD / clip |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Falcon + ByteTrack | — | 31.63% | 4.09% | 13.82% | Not reached | 21.16% | 0.00% | 27.0 | 14,665.4 | $0.00250 |
+| Strict teacher, 4,096 + edit, historical | 3 | 19.07% | 2.43% | 2.43% | Not reached | 9.06% | 0.00% | 6.6 | 151,579.0 | $0.07029 |
+| Strict teacher, 8,192 + edit, two-run mean | 1.5 | 10.93% | 1.11% | 1.42% | Not reached | 6.77% | 0.00% | 4.5 | 119,083.4 | $0.05815 |
+| Raw Qwen 4B, 8,192 per frame | — | 26.51% | 2.97% | 2.97% | Not reached | 6.53% | Not scored | 0 tools, 8 requests | 44,906.6 | $0.17041 |
+| Gemini procedure, repeat 1 | 2 | 5.12% | 1.19% | 1.19% | Not reached | 8.62% | 7.32% | 4.6 | 118,199.2 | $0.13774 |
+| Gemini procedure, repeat 2 | 1 | 0.00% | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 4.4 | 118,244.0 | $0.12752 |
+| Raw Gemini, 8,192 per frame | — | 56.74% | 10.32% | 10.32% | 25.31% | 6.03% | Not scored | 0 tools, 8 requests | 19,855.4 | $0.17601 |
+
+Gemini costs use OpenRouter usage (including upstream BYOK inference where
+reported, excluding Falcon compute). The three scored arms cost $2.20638;
+including the two rejected integration runs brings recorded run cost to $2.49728,
+excluding small smoke requests. Reference rows use the existing provider and GPU
+estimates. The teacher 8,192 + edit recall ranged from 0.00% to 21.86%.
+
+The Gemini procedure uses legacy `edit`, a 12-turn limit and an 8,192-token output
+cap. OpenRouter rejected requests that ended with the first assistant description:
+`Requests ending with a model turn are not supported.` For Gemini only, the
+harness follows that description with a user continuation message before it enables
+the next step. Gemini requires reasoning, so both arms use `low` effort and do not
+apply distillation routing. The traces are comparison only and not training-eligible.
+
+G336, G339 and G421 ended at provider-reported `length` in both repeats, with one
+reported output token on each of those turns and 29,549–39,490 input tokens. That
+does not establish why generation ended. G329 submitted nine tracks and two events
+in repeat 1. In repeat 2, its submit failed because an event actor had no observation
+on an evidence frame; the model stopped without a corrected submission.
+
+Raw Gemini returned 482 valid boxes across all 40 frames, with no truncation. It
+returned integer `box_2d` in `[ymin,xmin,ymax,xmax]` order on the 0–1000 grid.
+The scorer reorders and normalizes the coordinates to `xyxy`. Mean best IoU was
+0.46412 versus 0.22798 for raw Qwen 4B. Neither raw arm links boxes across frames.
+The raw run reused its completed first clip after the initial cost projection
+exceeded the arm's provisional $0.60 limit; the remaining clips ran under a $2.50
+projection check.
+
+MEVA boxes cover objects during annotated activities. A real parked car with no
+annotation counts as a false positive in strict scoring. Recall uses annotated
+boxes as its denominator, so an extra detection leaves recall unchanged on its own.
+Recall measures coverage of activity-associated boxes and leaves the quality of
+extra detections unknown. Stationary-ignore applies only to linked tracks. Use the
+[hand-label set](hand-label-set.md) to measure both moving and static objects.
+
+Scored traces are in `alive_labeler/traces/meva-gemini-neon-procedure-edit8k-cont-r{1,2}/`
+and `alive_labeler/traces/meva-gemini-neon-native-frame-8k/`. The procedure example
+is `~/halo-trace-share/gemini-neon-procedure.html`.
+
 ## Classes and labels
 
 `--mode custom` is the default. It uses the manifest's definitions unless `--classes` points to
