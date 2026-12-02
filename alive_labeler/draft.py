@@ -103,6 +103,8 @@ TOOLS = {
         }
     ),
     "track": obj({}),
+    "set_scene": obj({"scene_analysis": SCENE}),
+    "set_events": obj({"events": EDIT_VALUES["events"]}),
     "validate": obj({}),
     "submit": obj({}),
 }
@@ -430,7 +432,8 @@ class Draft:
             self._track(state)
             validate_tracks(self._tracks(state), len(self.frames), self.classes)
         else:
-            self._edit(state, args["ops"])
+            ops = args["ops"] if name == "edit" else [{"op": name, **args}]
+            self._edit(state, ops)
             validate_tracks(self._tracks(state), len(self.frames), self.classes)
         state["revision"] += 1
         result = self._delta(state) if procedure else {"draft": deepcopy(state)}

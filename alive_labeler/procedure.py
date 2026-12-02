@@ -80,7 +80,7 @@ Assign exactly one level, checking L5/L4 first, then named L3 indicators, then L
 Distinguish visual uncertainty from unknown authorisation. Do not invent indicators,
 identities, permission, intent or events outside the clip from detector claims/labels/context.
 
-Write it via `edit` `set_scene`; all fields are required.
+Write it via the `set_scene` tool; all fields are required.
 title: 3-4 words, "<Subject> — <location/action>"; no trailing punctuation.
 summary: one short operator-facing sentence, 20 words or fewer and at most 140 characters: who + what + where.
 level: integer 0-5. level_reason: visible indicator or specific supplied context reason.
@@ -159,9 +159,9 @@ Use only the annotation tools. Follow these steps in order:
    {{"op":"reject","track":"byte:person:1"}}. Leave correct boxes accepted.
 5. Only for a clearly missed object, detect with a narrower prompt on that frame, or use the edit
    add operation with normalized xyxy coordinates. Do not duplicate existing boxes.
-6. In one edit, use set_scene and set_events. Follow SCENE ANALYSIS RULES and use the latest CONTEXT
-   returned by track for detector_summary. Use only listed MEVA activity types with visible evidence.
-   Set an empty event list if no listed event is visible.
+6. Call set_scene with {{"scene_analysis": ...}}, following SCENE ANALYSIS RULES and the latest CONTEXT
+   returned by track. Then call set_events with {{"events": [...]}} using only listed MEVA activity types
+   with visible evidence. Use {{"events": []}} if no listed event is visible. Both calls can share one turn.
 7. Call submit with {{}}; it validates and ends the review. If turns_remaining is 2 or less,
    skip any remaining detection and review and go straight to steps 6 and 7.
 

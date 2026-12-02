@@ -83,12 +83,12 @@ def mean_best_iou(clips, predictions):
     return total / count if count else None
 
 
-def completion(url, key, model, content, frame_count):
+def completion(url, key, model, content):
     body = {
         "model": model,
         "messages": [{"role": "user", "content": content}],
         "temperature": 0,
-        "max_tokens": 2048 if frame_count == 1 else 8192,
+        "max_tokens": 8192,
     }
     request = Request(
         f"{url.rstrip('/')}/chat/completions",
@@ -150,8 +150,8 @@ def main():
     predictions = {}
     started = monotonic()
 
-    def complete(content, frame_count):
-        return completion(args.url, key, args.model, content, frame_count)
+    def complete(content, _frame_count):
+        return completion(args.url, key, args.model, content)
 
     for clip in data["clips"]:
         clip_id = clip["id"]

@@ -61,7 +61,7 @@ async function main() {
           if (guided && turns_remaining === 2) {
             budget.next = "Finish with one batched edit to resolve pending boxes and set scene_analysis, then submit.";
           } else if (procedure && turns_remaining <= 2) {
-            budget.next = "Skip to steps 6 and 7: one edit with set_scene and set_events, then submit.";
+            budget.next = "Skip to steps 6 and 7: call set_scene and set_events in the same turn, then submit with {}.";
           }
           return { message: {
             ...event.message,

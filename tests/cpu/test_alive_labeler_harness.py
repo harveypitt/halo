@@ -349,6 +349,23 @@ def test_procedure_accepts_full_grid_and_exposes_compact_context(
                     ]
                 },
             ),
+            [
+                ("set_scene", {"scene_analysis": {**SCENE, "title": "Updated scene title"}}),
+                (
+                    "set_events",
+                    {
+                        "events": [
+                            {
+                                "type": "person_rides_bicycle",
+                                "start_s": 1,
+                                "end_s": 1,
+                                "actor_track_ids": ["byte:person:8"],
+                                "evidence_frames": [2],
+                            }
+                        ]
+                    },
+                ),
+            ],
             ("submit", {}),
         ]
     )
@@ -358,7 +375,10 @@ def test_procedure_accepts_full_grid_and_exposes_compact_context(
     assert all(track["class"] != "bike" for track in labels["tracks"])
     assert sum(len(track["boxes"]) for track in labels["tracks"]) == 14
     assert labels["tracks"][0]["boxes"][0]["box"][0] == 0.10049
+    assert labels["scene_analysis"]["title"] == "Updated scene title"
+    assert len(labels["events"]) == 1
     assert "tools" not in requests[0]
+    assert all(request.get("max_tokens", request.get("max_completion_tokens")) == 8192 for request in requests)
     trace = [json.loads(line) for line in (output / "session.jsonl").read_text().splitlines()]
     assert trace[0]["annotationTools"]["detect"]["parameters"]["properties"]["requests"]["maxItems"] == 24
     prompt = trace[0]["annotationSystemPrompt"]

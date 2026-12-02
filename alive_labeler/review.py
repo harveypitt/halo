@@ -35,6 +35,8 @@ DESCRIPTIONS = {
     "view_track": "Inspect a crop strip for one accepted track.",
     "edit": "Apply an atomic batch of draft edits. Use numbered observation IDs or existing track IDs.",
     "track": "Link existing accepted boxes with ByteTrack. Does not fill missing frames.",
+    "set_scene": "Replace the clip's scene analysis.",
+    "set_events": "Replace the clip's MEVA events. Use an empty list when no event is visible.",
     "validate": "Check whether the current draft can be submitted.",
     "submit": "Validate and submit the current draft and end the review.",
 }
@@ -47,9 +49,11 @@ def harness_mode():
     return mode
 
 
-def run_review(draft, output, *, url, model, mode, max_tokens=4096, context_window=32768, provider=None, clip_id=None):
+def run_review(draft, output, *, url, model, mode, max_tokens=None, context_window=32768, provider=None, clip_id=None):
     harness = harness_mode()
     procedure = harness == "procedure"
+    if max_tokens is None:
+        max_tokens = 8192 if procedure else 4096
     schemas = tool_schemas(len(draft.frames), len(draft.classes), procedure=procedure)
     descriptions = DESCRIPTIONS
     if procedure:
