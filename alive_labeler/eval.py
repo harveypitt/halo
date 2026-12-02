@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 from collections import Counter
 from pathlib import Path
 
@@ -96,7 +97,11 @@ def main() -> None:
         parser.error("threshold must be in [0, 1] and matched recall in (0, 1]")
     if (args.model == "falcon") != bool(args.falcon_url) or (args.model == "pi") != bool(args.reviews):
         parser.error("provide --falcon-url only for falcon and --reviews only for pi")
-    detect = falcon_detector(args.falcon_url) if args.falcon_url else mock_detect
+    detect = (
+        falcon_detector(args.falcon_url, api_key=os.environ.get("ALIVE_LABELER_FALCON_API_KEY"))
+        if args.falcon_url
+        else mock_detect
+    )
 
     def predict(frames, classes, _seed):
         return run_falcon(frames, classes, detect, threshold=args.threshold)

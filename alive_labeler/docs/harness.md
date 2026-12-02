@@ -28,7 +28,8 @@ frames, projects object classes, normalizes boxes and clips activity evidence to
 Set `ALIVE_LABELER_API_KEY` in the environment. Point `--model-url`
 at an existing OpenAI-compatible base URL, including `/v1` if the server requires it.
 Without `--falcon-url`, review uses a deterministic mock detector; a Falcon run needs its existing
-`/v1/predictions` URL. The output directory must not exist.
+`/v1/predictions` URL. For an authenticated Falcon endpoint, set
+`ALIVE_LABELER_FALCON_API_KEY` for both review and evaluation. The output directory must not exist.
 
 ```bash
 clip=2018-03-07.16-55-06.17-00-06.school.G336

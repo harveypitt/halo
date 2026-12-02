@@ -14,7 +14,7 @@ class Detection:
     output_tokens: int | None = None
 
 
-def falcon_detector(endpoint):
+def falcon_detector(endpoint, *, api_key=None):
     def detect(image, prompt):
         data = {
             "image": {"base64": base64.b64encode(image.read_bytes()).decode()},
@@ -22,6 +22,8 @@ def falcon_detector(endpoint):
             "task": "detection",
         }
         request = Request(endpoint, data=json.dumps(data).encode(), headers={"Content-Type": "application/json"})
+        if api_key:
+            request.add_unredirected_header("Authorization", f"Bearer {api_key}")
         with urlopen(request, timeout=120) as response:
             result = json.load(response)
         width, height = result["image_width"], result["image_height"]

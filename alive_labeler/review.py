@@ -133,7 +133,9 @@ def main():
         [args.data.parent / frame["file"] for frame in clip["frames"]],
         [frame["time_s"] for frame in clip["frames"]],
         classes,
-        falcon_detector(args.falcon_url) if args.falcon_url else mock_detect,
+        falcon_detector(args.falcon_url, api_key=os.environ.get("ALIVE_LABELER_FALCON_API_KEY"))
+        if args.falcon_url
+        else mock_detect,
     )
     labels = run_review(draft, args.output, url=args.model_url, model=args.model, mode=args.mode)
     if labels is None:

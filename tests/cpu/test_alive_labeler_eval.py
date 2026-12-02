@@ -130,11 +130,13 @@ def test_event_scoring_ignores_unannotated_frames_and_keeps_gaps(tmp_path):
     }
 
 
-def test_falcon_normalizes_wire_boxes_and_keeps_unknown_usage(monkeypatch, tmp_path):
+@pytest.mark.parametrize("api_key", [None, "test-token"])
+def test_falcon_normalizes_wire_boxes_and_keeps_unknown_usage(monkeypatch, tmp_path, api_key):
     image = tmp_path / "frame.jpg"
     image.write_bytes(b"mock image")
 
     def respond(request, timeout):
+        assert request.get_header("Authorization") == (f"Bearer {api_key}" if api_key else None)
         assert json.loads(request.data) == {
             "image": {"base64": "bW9jayBpbWFnZQ=="},
             "query": "person",
@@ -145,7 +147,9 @@ def test_falcon_normalizes_wire_boxes_and_keeps_unknown_usage(monkeypatch, tmp_p
         )
 
     monkeypatch.setattr("alive_labeler.falcon.urlopen", respond)
-    assert falcon_detector("http://localhost/v1/predictions")(image, "person") == Detection([{"box": BOX}], 12)
+    assert falcon_detector("http://localhost/v1/predictions", api_key=api_key)(image, "person") == Detection(
+        [{"box": BOX}], 12
+    )
 
 
 def test_falcon_eval_filters_scores_and_records_clip_usage(tmp_path):
