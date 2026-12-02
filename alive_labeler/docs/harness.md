@@ -133,9 +133,11 @@ All teacher sessions used strict distillable routing without fallback.
 | Teacher guided | 1/5 | 0.00% | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 7.6 | 155,177.4 | $0.06710 |
 | Teacher loose | 3/5 | 0.93% | 0.03% | 0.03% | Not reached | 1.67% | 0.00% | 8.0 | 158,987.6 | $0.07978 |
 | Teacher procedure | 3/5 | 19.07% | 2.43% | 2.43% | Not reached | 9.06% | 0.00% | 6.6 | 151,579.0 | $0.07029 |
+| Teacher procedure, 8,192 tokens and dedicated tools | 2/5 | 1.86% | 0.22% | 0.22% | Not reached | 3.52% | 0.00% | 7.6 | 161,426.6 | $0.08107 |
 | Qwen3-VL-4B guided | 0/5 | 0.00% | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 1.8 | 91,981.2 | $0.07218 |
 | Qwen3-VL-4B loose | 1/5 | 0.00% | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 4.2 | 113,296.8 | $0.02869 |
 | Qwen3-VL-4B procedure | 0/5 | 0.00% | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 5.2 | 170,861.2 | $0.03061 |
+| Qwen3-VL-4B procedure, 8,192 tokens and dedicated tools | 0/5 | 0.00% | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 6.2 | 204,451.4 | $0.02761 |
 | Qwen3-VL-8B guided | Unscored | — | — | — | — | — | — | — | — | — |
 | Qwen3-VL-8B loose | Unscored | — | — | — | — | — | — | — | — | — |
 | Qwen3-VL-8B procedure | 1/5 | 0.00% | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 7.6 | 103,509.8 | $0.07614 |
@@ -166,6 +168,19 @@ loose, but never submitted valid labels. Two sessions ended on a length stop, tw
 request error, and one at the harness turn cap.
 8B completed the full batch on three clips and submitted G420 with no tracks or events.
 Both base models tried to call `set_scene` as a tool instead of using it as an `edit` operation.
+
+In the follow-up, the strict teacher used the dedicated `set_scene` and `set_events` tools
+on three clips and submitted two. Recall fell from 19.07% to 1.86%. The 8,192-token cap and
+tool changes were tested together. See `alive_labeler/traces/meva-procedure-8k-teacher/`.
+4B used the dedicated tools on one clip but never called `detect` or `submit`. Four
+sessions ended with a length stop and one hit the turn cap. See
+`alive_labeler/traces/meva-procedure-8k-qwen4b/`.
+
+Qwen 4B's `/v1/models` advertised a 32,768-token context, leaving 24,576 prompt tokens
+when the full 8,192-token output budget is needed. Procedure prompts exceeded that
+threshold after tool images and reached 31,459 tokens. The four length stops occurred on
+turns with 31,287–31,459 prompt tokens and one reported output token each. The full
+output budget did not fit those turns; the traces do not explain the one-token stops.
 
 Costs include provider-reported teacher usage and estimated Falcon time at $0.80/hour
 for the run's wall time, plus A10G time at $1/hour for the 4B arms. They exclude startup
@@ -220,15 +235,18 @@ Scene analysis follows intel-v1's whole-frame review, who/what/where, and severi
 The prompt shows the MEVA camera and site when supplied, the sampled time window, and unknown
 context as null. After `track`, the context includes peak simultaneous Falcon box counts by
 class. With two or fewer turns left, procedure directs the model to set scene and events in
-one edit, then submit.
+one turn using `set_scene` and `set_events`, then call `submit` with an empty argument
+object. Procedure requests up to 8,192 output tokens per turn; guided and loose use 4,096.
 
 | Tool | Arguments and result |
 |---|---|
 | `detect` | `requests`: 1–16 `{frame, prompt: {class, text}}` pairs. Calls Falcon serially and returns the draft with numbered pending observations. |
 | `view_frame` | A `frame` index. Returns a numbered FFmpeg overlay (yellow pending, green accepted, red rejected). |
 | `view_track` | A `track` ID. Returns a crop strip in frame order. |
-| `edit` | An atomic `ops` list. Use `accept`, `reject`, `relabel` and `fix_box` on observation IDs; `merge` and `split` on tracks; `add` for missed boxes. Use `set_scene` and `set_events` to replace those fields. |
+| `edit` | An atomic `ops` list. Use `accept`, `reject`, `relabel` and `fix_box` on observation IDs; `merge` and `split` on tracks; `add` for missed boxes. Still accepts `set_scene` and `set_events` operations. |
 | `track` | No arguments. Reassociates existing accepted boxes by class and does not fill missing frames. Replaces groupings; run it before manual track repairs and assigning event actors. |
+| `set_scene` | A `scene_analysis` object. Replaces the scene analysis. |
+| `set_events` | An `events` array. Replaces the MEVA events; use an empty array when no listed activity is visible. |
 | `validate` | No arguments. Checks the draft without submitting it. |
 | `submit` | No arguments. Returns the validated labels and ends the review. |
 
@@ -271,7 +289,8 @@ tools. The review CLI handles the two tool-assisted baselines.
 
 Run `clip` for one request containing all marked keyframes, or `frame` for one request per
 keyframe. Both ask for integer `bbox_2d` coordinates on the model's 0–1000 grid and convert to
-normalized `xyxy` for scoring. There is no detector, tracking, event prediction or Pi tool loop.
+normalized `xyxy` for scoring. Both request up to 8,192 output tokens. There is no detector,
+tracking, event prediction or Pi tool loop.
 
 ```bash
 python -m alive_labeler.raw_qwen --data "$HOME/halo-meva-pilot/clips.json" \
@@ -286,7 +305,7 @@ with a predicted box of the same class in the same frame, using zero when there 
 candidate. This metric measures both coverage and localization. In both native arms every
 prediction is a singleton, so stationary-ignore cannot improve their score.
 
-On the five pilot clips, native frame mode returned 117 valid boxes from 4B and 98 from 8B.
+In the original five-clip runs, native frame mode returned 117 valid boxes from 4B and 98 from 8B.
 The 2048-token output limit cut off 17 of 40 responses for 4B and 20 of 40 for 8B. The scorer
 counted those frames as empty because their JSON did not parse. These scores measure usable
 output under that limit.
@@ -305,6 +324,12 @@ Native clip mode timed out on both sizes; only 4B saved a completed clip respons
 JSON responses and metrics are in `alive_labeler/traces/qwen4b-native-frame/`,
 `alive_labeler/traces/qwen8b-native-frame/`, and
 `alive_labeler/traces/qwen-raw-five-clip/`.
+
+The first 8,192-token 4B per-frame attempt timed out before completing a clip while
+waiting for a buffered response. The native runner now reads the completion stream and
+joins its text before parsing the same JSON format. A streamed G336 keyframe request
+reported 2,183 prompt tokens and 8,192 completion tokens within Qwen's 32,768-token
+context, but ended with `finish_reason: length`.
 
 In the separate Pi tool loop, the initial draft is empty and the first model turn describes
 the frames without tools. A later `detect` call appends Falcon boxes (pending in guided and loose,

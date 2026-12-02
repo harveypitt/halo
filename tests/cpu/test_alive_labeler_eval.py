@@ -56,11 +56,21 @@ def test_native_grounding_sends_one_image_per_frame_call(tmp_path):
 
 def test_native_grounding_requests_8192_output_tokens(monkeypatch):
     def open_request(request, *, timeout):
-        assert json.loads(request.data)["max_tokens"] == 8192
-        return io.BytesIO(b"{}")
+        body = json.loads(request.data)
+        assert body["max_tokens"] == 8192
+        assert body["stream"] and body["stream_options"]["include_usage"]
+        return io.BytesIO(
+            b'data: {"choices":[{"delta":{"content":"["},"finish_reason":null}]}\n\n'
+            b'data: {"choices":[{"delta":{"content":"]"},"finish_reason":"stop"}]}\n\n'
+            b'data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":2}}\n\n'
+            b"data: [DONE]\n\n"
+        )
 
     monkeypatch.setattr("alive_labeler.raw_qwen.urlopen", open_request)
-    assert completion("https://mock.invalid/v1", "test", "mock", []) == {}
+    assert completion("https://mock.invalid/v1", "test", "mock", []) == {
+        "choices": [{"message": {"content": "[]"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 2},
+    }
 
 
 def test_pilot_accounts_for_model_and_detector_usage_and_router_cost():

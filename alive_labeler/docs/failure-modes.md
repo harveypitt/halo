@@ -102,3 +102,22 @@ three invalid `edit` calls. There were no malformed JSON or call-limit errors.
 - Length stop, undeclared tool and bad submit arguments: `meva-procedure-qwen8b/2018-03-07.16-55-00.17-00-00.admin.G329/session.jsonl`.
 - Request error after a full batch: `meva-procedure-qwen8b/2018-03-07.17-35-06.17-40-06.school.G339/session.jsonl`.
 - Empty successful submission: `meva-procedure-qwen8b/2018-03-07.17-05-01.17-10-01.school.G420/session.jsonl`.
+
+### Higher output cap and standalone finalization tools
+
+The strict teacher used both dedicated finalization tools on three clips and attempted
+no undeclared tools. It submitted two clips. G336 stopped after the full Falcon batch;
+G339 had a length stop after five edits; G329 used turn 12 on `validate` instead of
+`submit`. On G329, validation found an event actor without a box on an evidence frame.
+
+- Full batch and early text stop: `meva-procedure-8k-teacher/2018-03-07.16-55-06.17-00-06.school.G336/strict/session.jsonl`.
+- Length stop: `meva-procedure-8k-teacher/2018-03-07.17-35-06.17-40-06.school.G339/strict/session.jsonl`.
+- Cap and event-evidence validation: `meva-procedure-8k-teacher/2018-03-07.16-55-00.17-00-00.admin.G329/strict/session.jsonl`.
+
+4B did not call `detect` or `submit` on any clip. Four sessions ended with a length stop
+after four frame views, and G339 hit the turn cap. G339 used the dedicated scene and
+event setters but also tried the undeclared `add` tool five times and used one unknown
+observation ID in an edit.
+
+- Repeated frame views and length stop: `meva-procedure-8k-qwen4b/2018-03-07.16-55-06.17-00-06.school.G336/session.jsonl`.
+- Undeclared `add` and cap without submit: `meva-procedure-8k-qwen4b/2018-03-07.17-35-06.17-40-06.school.G339/session.jsonl`.

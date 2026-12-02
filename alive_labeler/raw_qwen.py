@@ -89,14 +89,36 @@ def completion(url, key, model, content):
         "messages": [{"role": "user", "content": content}],
         "temperature": 0,
         "max_tokens": 8192,
+        "stream": True,
+        "stream_options": {"include_usage": True},
     }
     request = Request(
         f"{url.rstrip('/')}/chat/completions",
         data=json.dumps(body).encode(),
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
     )
+    text = []
+    finish_reason = None
+    result = {}
     with urlopen(request, timeout=180) as response:
-        return json.load(response)
+        for line in response:
+            if not line.startswith(b"data:"):
+                continue
+            data = line[5:].strip()
+            if data == b"[DONE]":
+                break
+            chunk = json.loads(data)
+            result.update({key: chunk[key] for key in ("id", "model", "created") if key in chunk})
+            if chunk.get("usage"):
+                result["usage"] = chunk["usage"]
+            for choice in chunk["choices"]:
+                if delta := choice["delta"].get("content"):
+                    text.append(delta)
+                if choice["finish_reason"]:
+                    finish_reason = choice["finish_reason"]
+    if finish_reason is None:
+        raise ValueError("Completion stream ended before a finish reason")
+    return {**result, "choices": [{"message": {"content": "".join(text)}, "finish_reason": finish_reason}]}
 
 
 def predict_clip(images, classes, mode, complete):
