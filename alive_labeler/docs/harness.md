@@ -390,6 +390,122 @@ runs from OpenRouter usage, excluding Falcon compute. These runs are in
 `alive_labeler/traces/meva-context-limit-teacher-edit8k-r{1,2}/` and
 `alive_labeler/traces/meva-context-limit-gemini-edit8k-r{1,2}/`.
 
+### What Gemini procedure misses
+
+On these five clips, direct Gemini grounding matched 122 of 215 MEVA boxes;
+full-context Gemini procedure matched 80 in each repeat. The two modes shared
+76 matches: 46 were unique to direct grounding, and four to the procedure.
+The procedure used and edited Falcon proposals; a valid submission alone did
+not recover the missing matches.
+
+The table applies the existing one-to-one IoU ≥ 0.5 matcher and groups matched
+MEVA boxes by height in the original keyframes. All 93 small boxes are on G336:
+85 people and eight bikes. The middle bin has eight people and eight vehicles;
+all 106 boxes in the large bin are people.
+
+| Reference run | MEVA recall | <40 px | 40 to <100 px | ≥100 px | Strict mAP@0.5 | Stationary-ignore mAP@0.5 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Falcon + ByteTrack | 31.63% | 14/93 | 11/16 | 43/106 | 4.09% | 13.82% |
+| Gemini procedure, both full-context repeats | 37.21% | 14/93 | 13/16 | 53/106 | 5.36% | 19.56% |
+| Gemini direct, per frame | 56.74% | 16/93 | 15/16 | 91/106 | 10.32% | 10.32% |
+
+Small objects were hard for every arm. Gemini procedure missed 71 small people
+and had no same-class candidate with IoU ≥ 0.1 for any of them. On larger people,
+43 of its 53 misses had a candidate at IoU 0.1–0.5. The difference between
+Gemini procedure and direct grounding is mostly in the large bin, not in the
+small objects. None of these three arms matched a bike.
+
+Strict mAP averages AP equally across person, vehicle, and bike. Gemini procedure
+scored 14.65%, 1.45%, and 0.00% respectively. Unmatched proposals count against
+precision even when MEVA did not label the visible object. Some are errors and
+some are unannotated objects; these labels cannot tell us how many are which.
+Ignoring unmatched stationary tracks increased the procedure score to 19.56%
+without adding any true matches.
+
+### Procedure continuation and box correction
+
+Before a valid submission, a text-only assistant turn triggers a user message:
+`Continue the procedure: call the next tool.` The message is in the Pi trace,
+and the model request it triggers uses one of the 12 available turns. The host
+does not enqueue one after the final turn or after a model error. This includes
+the opening description turn. The pilot scores a context-budget-blocked clip
+as an unsubmitted clip, logs the error, and continues to the next clip. No
+undersized request is sent.
+
+All bake-off repeats used the same five clips, 8,192 configured output tokens,
+12 turns and legacy `edit` finishing. The OpenRouter teachers required
+distillable routing, with no non-distillable fallback. Qwen3-VL 235B needed
+`--omit-reasoning-control`: OpenRouter rejected its image/tool preflight with
+that parameter present, and accepted it without relaxing the route policy.
+The extra model was NVIDIA Nemotron 3.5 Super VL, an open-weight image and tool
+model that passed the same preflight on DeepInfra. GLM Flash and Gemma 4 did not
+pass the distillability filter; the screened Kimi and Llama routes did not
+accept the strict image/tool request with the configured account.
+
+| Nudge arm | Submitted out of 5 | MEVA recall | <40 px | 40 to <100 px | ≥100 px | Strict mAP@0.5 | Stationary-ignore mAP@0.5 | Precision at 50% recall | IDF1 | Event F1 | Calls / clip | Tokens / clip | Est. USD / clip |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Qwen3.5 397B, R1 | 1 | 11.63% | 14/93 | 7/16 | 4/106 | 2.05% | 2.05% | Not reached | 9.71% | 0.00% | 1.6 | 60,873.4 | $0.02877 |
+| Qwen3.5 397B, R2 | 2 | 13.02% | 0/93 | 0/16 | 28/106 | 1.18% | 1.80% | Not reached | 15.95% | 0.00% | 1.8 | 40,560.6 | $0.02057 |
+| Qwen3-VL 235B, R1 | 2 | 0.00% | 0/93 | 0/16 | 0/106 | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 2.8 | 130,278.4 | $0.05387 |
+| Qwen3-VL 235B, R2 | 2 | 5.58% | 0/93 | 0/16 | 12/106 | 1.21% | 1.21% | Not reached | 8.51% | 0.00% | 1.8 | 69,470.6 | $0.03200 |
+| Qwen3.8 27B, R1 | 5 | 35.81% | 14/93 | 12/16 | 51/106 | 4.08% | 13.97% | Not reached | 20.36% | 0.00% | 6.8 | 228,823.4 | $0.03684 |
+| Qwen3.8 27B, R2 | 5 | 36.28% | 14/93 | 12/16 | 52/106 | 4.85% | 15.19% | Not reached | 21.87% | 17.02% | 6.8 | 247,495.4 | $0.03553 |
+| Nemotron 3.5 Super VL, R1 | 4 | 0.00% | 0/93 | 0/16 | 0/106 | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 6.4 | 194,252.0 | $0.01643 |
+| Nemotron 3.5 Super VL, R2 | 5 | 4.19% | 0/93 | 0/16 | 9/106 | 0.90% | 0.90% | Not reached | 5.11% | 2.53% | 4.6 | 153,815.0 | $0.01275 |
+| Qwen3-VL 4B, R1 | 3 | 5.12% | 0/93 | 0/16 | 11/106 | 0.78% | 0.78% | Not reached | 6.64% | 11.76% | 8.0 | 178,172.0 | $0.02839 |
+| Qwen3-VL 4B, R2 | 1 | 0.00% | 0/93 | 0/16 | 0/106 | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 8.0 | 173,803.4 | $0.03091 |
+
+Qwen3.8 27B led the strict teachers, at 36.05% mean recall and ten valid
+submissions. It was the closest to the earlier Gemini procedure at 37.21%.
+The 397B arm recorded seven generic model-request failures, so those results
+do not isolate the effect of the nudge. The 4B endpoint was already running
+and advertised 32,768 tokens. It used the windowed image context; four of the
+ten scored sessions ran out of output room and the host blocked those requests.
+The bake-off traces are under `alive_labeler/traces/meva-nudge-*/`. The initial
+4B attempt stopped at the first budget block and is separate from the two
+`meva-nudge-qwen4b-scored-r{1,2}` repeats.
+The scored runs recorded $0.59110 in OpenRouter usage and about $0.89 in
+estimated GPU time, before preflights, the initial 4B attempt, and idle time.
+
+#### Optional box correction and tiled detection
+
+For the correction experiment, set `ALIVE_LABELER_PROCEDURE_NATIVE_BOX_FORMAT`
+to `qwen` for `bbox_2d` in XYXY order, or `gemini` for `box_2d` in YXYX order.
+Both use integers on a 0–1000 grid. `fix_box` corrects an observation in place
+without changing its ID or track; `add` creates a new observation. Drafts and
+tool results still use normalized XYXY. Existing normalized edits remain accepted.
+
+With this option enabled, `detect` also accepts `tile: true` for a focused
+batch. Falcon sees four native-resolution crops with approximately 15% overlap
+along each axis. The host remaps boxes to the full frame, suppresses duplicated
+crop proposals at IoU ≥ 0.5, and skips proposals that overlap an accepted
+same-class observation at that threshold. The prompt still asks for a full-frame
+first batch. Falcon calls within each batch remain serial.
+
+| Correction arm | Submitted out of 5 | MEVA recall | <40 px | 40 to <100 px | ≥100 px | Strict mAP@0.5 | Stationary-ignore mAP@0.5 | Precision at 50% recall | IDF1 | Event F1 | Calls / clip | Tokens / clip | USD / clip |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Gemini, R1 | 4 | 33.49% | 15/93 | 13/16 | 44/106 | 4.34% | 18.43% | Not reached | 19.56% | 34.04% | 7.8 | 219,366.4 | $0.22935 |
+| Strict Qwen3.8 27B, R1 | 5 | 36.28% | 14/93 | 12/16 | 52/106 | 3.45% | 9.04% | Not reached | 18.60% | 0.00% | 7.8 | 312,614.8 | $0.04132 |
+| Strict Qwen3.8 27B, R2 | 5 | 36.28% | 14/93 | 12/16 | 52/106 | 4.83% | 15.16% | Not reached | 21.84% | 0.00% | 6.4 | 235,453.4 | $0.03990 |
+
+Gemini made two in-place corrections and 43 native-coordinate adds. One
+correction had a same-class MEVA box at IoU ≥ 0.5 before or after the edit:
+G329, keyframe 1, observation 3 improved from **0.5155 to 0.7611** against
+the same MEVA annotation. The other did not reach 0.5 on either side. Among
+eligible corrections, one improved and none worsened. G329 did not submit
+because an event actor lacked an observation on an evidence frame.
+
+Qwen3.8 made 30 native adds in R1 and six in R2, but no `fix_box` calls.
+It used the tiled batch once, on G420 in R1, which has no MEVA boxes. That
+does not test whether tiling helps on the small objects in G336. The three
+runs found no bikes. More corrections on annotated frames are needed before
+comparing models on this operation.
+
+The runs are under `alive_labeler/traces/meva-tiled-*/`. They cost $1.33304
+in OpenRouter usage plus about $0.34 in estimated GPU time. Gemini remains
+comparison only; its per-clip cost is OpenRouter usage. The teacher's
+per-clip cost also includes estimated Falcon time.
+
 ## Classes and labels
 
 `--mode custom` is the default. It uses the manifest's definitions unless `--classes` points to
