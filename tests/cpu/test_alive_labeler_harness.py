@@ -2,6 +2,8 @@ import io
 import json
 import unittest
 
+import pytest
+
 from alive_labeler.harness import LabelingAgent, LabelingError, ModelTurn, ToolCall
 
 BOX = [0.1, 0.2, 0.4, 0.8]
@@ -147,3 +149,7 @@ class LabelingAgentTest(unittest.TestCase):
             agent.run("pilot", 1, CLASSES, "test-model", 0, trace)
         self.assertNotIn("provider debug details", trace.getvalue())
         self.assertEqual(read_events(trace)[-1]["data"], {"status": "failed", "reason": "backend_error"})
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

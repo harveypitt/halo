@@ -105,6 +105,31 @@ def _check_box(box):
         raise _InvalidCall("box has no area")
 
 
+def _check_frame(frame, frame_count):
+    if not 0 <= frame < frame_count:
+        raise _InvalidCall("frame is outside the clip")
+
+
+def _check_tracks(tracks, frame_count, classes):
+    ids = set()
+    for track in tracks:
+        if track["id"] in ids or track["class"] not in classes:
+            raise _InvalidCall("duplicate track ID or unknown class")
+        ids.add(track["id"])
+        previous_frame = -1
+        for item in track["boxes"]:
+            _check_frame(item["frame"], frame_count)
+            _check_box(item["box"])
+            if item["frame"] <= previous_frame:
+                raise _InvalidCall("boxes must be in frame order with one per frame")
+            previous_frame = item["frame"]
+
+
+def validate_labels(labels, frame_count, classes):
+    _check_schema(labels, LABELS)
+    _check_tracks(labels["tracks"], frame_count, classes)
+
+
 class LabelingAgent:
     def __init__(
         self,
@@ -215,41 +240,23 @@ class _Episode:
         self.track = track
         self.candidates = {}
 
-    def _check_frame(self, frame: int):
-        if not 0 <= frame < self.frame_count:
-            raise _InvalidCall("frame is outside the clip")
-
-    def _check_tracks(self, tracks):
-        ids = set()
-        for track in tracks:
-            if track["id"] in ids or track["class"] not in self.classes:
-                raise _InvalidCall("duplicate track ID or unknown class")
-            ids.add(track["id"])
-            previous_frame = -1
-            for item in track["boxes"]:
-                self._check_frame(item["frame"])
-                _check_box(item["box"])
-                if item["frame"] <= previous_frame:
-                    raise _InvalidCall("boxes must be in frame order with one per frame")
-                previous_frame = item["frame"]
-
     def execute(self, call: ToolCall) -> dict:
         if call.name not in TOOLS:
             raise _InvalidCall("unknown tool")
         args = call.arguments
+        if call.name == "submit_labels":
+            validate_labels(args, self.frame_count, self.classes)
+            return args
         _check_schema(args, TOOLS[call.name])
         if "frame" in args:
-            self._check_frame(args["frame"])
+            _check_frame(args["frame"], self.frame_count)
         if call.name == "view":
             if "box" in args:
                 _check_box(args["box"])
             return {"type": "image", "image": {"clip_id": self.clip_id, **args}}
         if call.name == "detect":
             return self._detect(args)
-        if call.name == "track":
-            return self._track(args["candidate_ids"])
-        self._check_tracks(args["tracks"])
-        return args
+        return self._track(args["candidate_ids"])
 
     def _detect(self, args):
         if args["class"] not in self.classes:
@@ -276,7 +283,7 @@ class _Episode:
         tracks = self.track(selected) if selected else []
         try:
             _check_schema(tracks, LABELS["properties"]["tracks"])
-            self._check_tracks(tracks)
+            _check_tracks(tracks, self.frame_count, self.classes)
         except _InvalidCall as exc:
             raise ValueError("tracker returned invalid tracks") from exc
         allowed = Counter((item["class"], item["frame"], tuple(item["box"])) for item in selected)

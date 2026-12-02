@@ -1,0 +1,105 @@
+from collections import defaultdict
+from itertools import accumulate, groupby, pairwise
+
+from scipy.optimize import linear_sum_assignment
+
+IOU_THRESHOLD = 0.5
+
+
+def iou(a, b):
+    ax, ay, ar, ab = a
+    bx, by, br, bb = b
+    overlap = max(0, min(ar, br) - max(ax, bx)) * max(0, min(ab, bb) - max(ay, by))
+    return overlap / ((ar - ax) * (ab - ay) + (br - bx) * (bb - by) - overlap)
+
+
+def _observations(tracks_by_clip):
+    by_class = defaultdict(list)
+    for clip, tracks in tracks_by_clip.items():
+        for track in tracks:
+            for item in track["boxes"]:
+                by_class[track["class"]].append(((clip, item["frame"]), (clip, track["id"]), item))
+    return by_class
+
+
+def _ranked_matches(truth, predictions):
+    by_frame = defaultdict(dict)
+    for frame, track, item in truth:
+        by_frame[frame][track] = item["box"]
+    ranked = []
+    for frame, _, item in sorted(predictions, key=lambda row: -row[2].get("score", 1.0)):
+        candidates = by_frame[frame]
+        overlap, track = max(((iou(item["box"], box), track) for track, box in candidates.items()), default=(0, None))
+        matched = overlap >= IOU_THRESHOLD
+        if matched:
+            del candidates[track]
+        ranked.append((item.get("score", 1.0), int(matched)))
+    return ranked
+
+
+def _curve(ranked):
+    seen = hits = 0
+    for _, group in groupby(ranked, key=lambda row: row[0]):
+        matches = [matched for _, matched in group]
+        seen += len(matches)
+        hits += sum(matches)
+        yield hits, hits / seen
+
+
+def _average_precision(ranked, positives):
+    curve = [(0, 0.0), *_curve(ranked)]
+    envelope = list(accumulate((precision for _, precision in reversed(curve)), max))[::-1]
+    return sum(
+        (hits - previous_hits) / positives * precision
+        for ((previous_hits, _), (hits, _)), precision in zip(pairwise(curve), envelope[1:], strict=True)
+    )
+
+
+def _best_precision_at_recall(curve, positives, requested):
+    if not positives:
+        return None
+    return max((precision for hits, precision in curve if hits / positives >= requested), default=None)
+
+
+def _id_matches(truth, predictions):
+    gt_frames, pred_frames = defaultdict(dict), defaultdict(dict)
+    for frame, track, item in truth:
+        gt_frames[track][frame] = item["box"]
+    for frame, track, item in predictions:
+        pred_frames[track][frame] = item["box"]
+    score = 0
+    for clip in {clip for clip, _ in gt_frames} & {clip for clip, _ in pred_frames}:
+        actual = [frames for key, frames in gt_frames.items() if key[0] == clip]
+        inferred = [frames for key, frames in pred_frames.items() if key[0] == clip]
+        weights = [
+            [
+                sum(iou(gt[frame], pred[frame]) >= IOU_THRESHOLD for frame in gt.keys() & pred.keys())
+                for pred in inferred
+            ]
+            for gt in actual
+        ]
+        rows, columns = linear_sum_assignment(weights, maximize=True)
+        score += sum(weights[row][col] for row, col in zip(rows, columns, strict=True))
+    return score
+
+
+def score(truth, predictions, classes, recall_target):
+    actual, inferred = _observations(truth), _observations(predictions)
+    ranked = {label: _ranked_matches(actual[label], inferred[label]) for label in classes}
+    per_class_ap = {
+        label: _average_precision(ranked[label], len(actual[label])) if actual[label] else None for label in classes
+    }
+    aps = [ap for ap in per_class_ap.values() if ap is not None]
+    pooled = sorted((row for rows in ranked.values() for row in rows), key=lambda row: -row[0])
+    positives = sum(len(actual[label]) for label in classes)
+    hits = sum(matched for _, matched in pooled)
+    idtp = sum(_id_matches(actual[label], inferred[label]) for label in classes)
+    return {
+        "map_at_0_5": sum(aps) / len(aps) if aps else None,
+        "ap_at_0_5_by_class": per_class_ap,
+        "precision": hits / len(pooled) if pooled else None,
+        "recall": hits / positives if positives else None,
+        "matched_recall_target": recall_target,
+        "precision_at_matched_recall": _best_precision_at_recall(_curve(pooled), positives, recall_target),
+        "idf1": 2 * idtp / (positives + len(pooled)) if positives or pooled else None,
+    }

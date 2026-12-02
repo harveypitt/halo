@@ -78,6 +78,38 @@ Use the same five MEVA pilot clips, class definitions and ordered keyframes for 
 
 Report box mAP@0.5, micro-averaged box precision and recall at IoU 0.5, track IDF1, calls by tool, tokens and cost per clip. Count a prediction as matched at most once, on the same frame and class. Compare precision at comparable recall to catch a reviewer that improves precision by dropping hard positives. On classes absent from the clip, predictions still count as false positives. Label failed runs and unavailable usage separately from zeros. A later held-out comparison should include class prompts not used for training.
 
+### Run the MEVA pilot
+
+From the repo root, install `alive_labeler/requirements.txt` in a Python 3.12 environment with FFmpeg and FFprobe on PATH:
+
+```sh
+python -m pip install -r alive_labeler/requirements.txt
+python -m alive_labeler.meva --output "$HOME/halo-meva-pilot"
+python -m alive_labeler.eval --model mock --data "$HOME/halo-meva-pilot/clips.json" --seed 0
+```
+
+The loader caches the five source videos and pinned Kitware KPF files outside Git. The manifest holds eight JPEG
+keyframes per clip at a stride of 15 decoded frames by default. Each frame records its source index; label frame
+indices are zero-based positions in the keyframe list. Boxes are clipped and normalized to the video dimensions.
+The loader maps MEVA's `bicycle` class to `bike` and preserves KPF track IDs as strings. One source has no
+annotated tracks and serves as a negative example; absence of an annotation is not proof of object absence.
+
+Source: [Multiview Extended Video with Activities (MEVA)](https://mevadata.org/) by Kitware Inc. and the
+Intelligence Advanced Research Projects Activity (IARPA), under [CC BY 4.0](https://mevadata.org/resources/MEVA-data-license.txt).
+The pilot changes the source by selecting and re-encoding frames and converting its annotations to the harness format.
+
+The mock substitutes fixed detections for GPU inference. It exercises ByteTrack and scoring, but its scores
+do not measure model quality. For a Falcon server already running, use `--model falcon --falcon-url URL` with
+its full `/v1/predictions` URL. Falcon's official response has no box confidence, so those detections are
+unranked and pass the client threshold; the threshold applies only to backends that supply per-box scores.
+The CLI does not create a server.
+
+The report uses interpolated AP over score thresholds and averages it across classes with ground truth.
+Unscored boxes are tied. Compare runs with the same `--matched-recall` (default 0.5): the metric is the best
+micro precision at a score cutoff reaching at least that recall, or null if no cutoff reaches it. IDF1
+uses a global one-to-one assignment of predicted and true track IDs within each clip and class. The report
+counts each class/frame detector request and each class/clip tracker invocation. Unknown token counts are null.
+
 ## Serving plan
 
 Use a dedicated [Hugging Face Inference Endpoint](https://huggingface.co/docs/inference-endpoints/engines/vllm) with vLLM for 4B. Put Falcon in a separate [custom container endpoint](https://huggingface.co/docs/inference-endpoints/guides/custom_container) with its official inference server. Check a multi-image request and a tool call before starting the pilot. These are dedicated endpoints, not the shared Hugging Face Inference Providers catalog, which did not list either model. Use GCP Spot only if the dedicated endpoints are unavailable or exceed the pilot budget. Neither route was provisioned for this skeleton.

@@ -1,0 +1,187 @@
+import io
+import json
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+from alive_labeler.eval import evaluate
+from alive_labeler.falcon import Detection, falcon_detector, run_falcon
+from alive_labeler.metrics import score
+from alive_labeler.meva import extract_keyframes, load_tracks, video_dimensions
+
+BOX = [0.1, 0.1, 0.3, 0.3]
+OTHER = [0.5, 0.5, 0.8, 0.8]
+
+
+def track(identifier, *frames, label="person", box=BOX, confidence=1.0):
+    return {
+        "id": identifier,
+        "class": label,
+        "boxes": [{"frame": frame, "box": box, "score": confidence} for frame in frames],
+    }
+
+
+def test_kpf_keeps_track_ids_clips_boxes_and_remaps_frames(tmp_path):
+    types = tmp_path / "types.yml"
+    geom = tmp_path / "geom.yml"
+    types.write_text(
+        "- {types: {id1: 9223372036854775807, cset3: {bicycle: 1.0}}}\n"
+        "- {types: {id1: 2, cset3: {person: 1.0}}}\n"
+        "- {types: {id1: 3, cset3: {other: 1.0}}}\n"
+    )
+    geom.write_text(
+        "- {geom: {id1: 9223372036854775807, ts0: 14, g0: -5 10 110 40}}\n"
+        "- {geom: {id1: 9223372036854775807, ts0: 10, g0: 10 10 30 40}}\n"
+        "- {geom: {id1: 2, ts0: 11, g0: 10 10 30 40}}\n"
+        "- {geom: {id1: 3, ts0: 10, g0: 10 10 30 40}}\n"
+    )
+    assert load_tracks(types, geom, range(10, 15, 2), 100, 50) == [
+        {
+            "id": "9223372036854775807",
+            "class": "bike",
+            "boxes": [
+                {"frame": 0, "box": [0.1, 0.2, 0.3, 0.8]},
+                {"frame": 2, "box": [0.0, 0.2, 1.0, 0.8]},
+            ],
+        }
+    ]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="MEVA needs FFmpeg")
+def test_keyframes_use_exact_decoded_indices(tmp_path):
+    video = tmp_path / "video.mkv"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x48:rate=2",
+            "-frames:v",
+            "6",
+            "-c:v",
+            "ffv1",
+            video,
+        ],
+        check=True,
+    )
+    assert video_dimensions(video) == (64, 48)
+    full = extract_keyframes(video, tmp_path / "full", 0, 1, 6)
+    selection = extract_keyframes(video, tmp_path / "selected", 1, 2, 3)
+    assert [p.read_bytes() for p in selection] == [full[i].read_bytes() for i in (1, 3, 5)]
+    assert full[0].read_bytes() != selection[0].read_bytes()
+
+
+def test_metrics_include_duplicate_and_absent_class_false_positives():
+    truth = {"a": [track("gt", 0, 1)], "b": [track("gt", 0)]}
+    predictions = {
+        "a": [track("p", 0), track("q", 1, confidence=0.8), track("duplicate", 0, confidence=0.9)],
+        "b": [track("p", 0, confidence=0.7), track("vehicle", 0, label="vehicle", confidence=0.95)],
+    }
+    result = score(truth, predictions, ["person", "vehicle"], 2 / 3)
+    assert result["map_at_0_5"] == pytest.approx(5 / 6)
+    assert result["ap_at_0_5_by_class"]["vehicle"] is None
+    assert result["precision"] == pytest.approx(3 / 5)
+    assert result["precision_at_matched_recall"] == pytest.approx(3 / 5)
+    assert result["recall"] == 1
+    assert result["idf1"] == pytest.approx(4 / 8)
+    assert score(truth, {"a": [track("wrong", 0, box=OTHER)]}, ["person"], 0.5)["precision_at_matched_recall"] is None
+
+
+def test_equal_confidences_form_one_recall_operating_point():
+    truth = {"a": [track("gt", 0)]}
+    predictions = {"a": [track("tp", 0), track("fp", 0, box=OTHER)]}
+    result = score(truth, predictions, ["person"], 1.0)
+    assert result["map_at_0_5"] == result["precision_at_matched_recall"] == 0.5
+
+
+def test_falcon_normalizes_wire_boxes_and_keeps_unknown_usage(monkeypatch, tmp_path):
+    image = tmp_path / "frame.jpg"
+    image.write_bytes(b"mock image")
+
+    def respond(request, timeout):
+        assert json.loads(request.data) == {
+            "image": {"base64": "bW9jayBpbWFnZQ=="},
+            "query": "person",
+            "task": "detection",
+        }
+        return io.BytesIO(
+            b'{"image_width": 100, "image_height": 50, "masks":[{"bbox":[10,5,30,15]}],"input_tokens":12}'
+        )
+
+    monkeypatch.setattr("alive_labeler.falcon.urlopen", respond)
+    assert falcon_detector("http://localhost/v1/predictions")(image, "person") == Detection([{"box": BOX}], 12)
+
+
+def test_falcon_eval_filters_scores_and_records_clip_usage(tmp_path):
+    classes = {"person": "human", "vehicle": "motor vehicle"}
+    manifest = tmp_path / "clips.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "classes": classes,
+                "clips": [
+                    {"id": "a", "frames": [{"file": "0.jpg"}, {"file": "1.jpg"}], "tracks": [track("gt", 0, 1)]}
+                ],
+            }
+        )
+    )
+
+    def detect(image, prompt):
+        if prompt == "person":
+            return Detection(
+                [{"box": BOX, "score": 0.8}, {"box": OTHER, "score": 0.49}], 12, 3 if image.name == "0.jpg" else None
+            )
+        return Detection([], 2, 1)
+
+    def associate(frames):
+        return {
+            index: [{"frame": frame, **items[index]} for frame, items in enumerate(frames)]
+            for index in range(len(frames[0]))
+        }
+
+    def predict(frames, definitions, seed):
+        assert seed == 17
+        return run_falcon(frames, definitions, detect, track=associate)
+
+    result = evaluate(manifest, predict, 1.0, seed=17)
+    assert result["map_at_0_5"] == result["precision_at_matched_recall"] == result["idf1"] == 1.0
+    assert result["per_clip"]["a"] == {
+        "tool_calls": {"detect": 4, "track": 2},
+        "input_tokens": 28,
+        "output_tokens": None,
+    }
+    assert result["tokens"] is None
+
+
+def test_mock_cli_runs_cpu_bytetrack(tmp_path):
+    pytest.importorskip("supervision")
+    manifest = tmp_path / "clips.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "classes": {"person": "human", "vehicle": "motor vehicle"},
+                "clips": [
+                    {"id": "a", "frames": [{"file": "0.jpg"}, {"file": "1.jpg"}], "tracks": [track("gt", 0, 1)]}
+                ],
+            }
+        )
+    )
+    output = subprocess.check_output(
+        [sys.executable, "-m", "alive_labeler.eval", "--model", "mock", "--data", str(manifest), "--seed", "17"],
+        text=True,
+    )
+    mock = json.loads(output)
+    assert mock["idf1"] == pytest.approx(2 / 3)
+    assert mock["tool_calls"] == {"detect": 4, "track": 2}
+    assert mock["tokens"] == 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
