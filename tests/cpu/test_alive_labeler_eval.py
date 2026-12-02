@@ -15,9 +15,43 @@ from alive_labeler.falcon import Detection, FalconRequestError, falcon_detector,
 from alive_labeler.metrics import score, score_events, track_motion
 from alive_labeler.meva import extract_keyframes, load_events, load_tracks, video_dimensions
 from alive_labeler.pilot import no_teacher_route, review_usage
+from alive_labeler.raw_qwen import decode_boxes, mean_best_iou, predict_clip
 
 BOX = [0.1, 0.1, 0.3, 0.3]
 OTHER = [0.5, 0.5, 0.8, 0.8]
+
+
+def test_native_grounding_keeps_frame_indices_and_rejects_invalid_rows():
+    rows = [
+        {"frame": 1, "detections": [{"label": "person", "bbox_2d": [100, 100, 300, 300]}]},
+        {"frame": 0, "detections": [{"label": "person", "bbox_2d": [100, 100, 300, 1001]}]},
+    ]
+    tracks, invalid, missing = decode_boxes(json.dumps(rows), [0, 1, 2], {"person"})
+    assert (invalid, missing) == (1, [2])
+    assert tracks[0]["boxes"] == [{"frame": 1, "box": BOX}]
+    clips = [{"id": "clip", "tracks": [{"class": "person", "boxes": [{"frame": n, "box": BOX} for n in (0, 1)]}]}]
+    assert mean_best_iou(clips, {"clip": {"tracks": tracks}}) == 0.5
+
+
+def test_native_grounding_sends_one_image_per_frame_call(tmp_path):
+    images = []
+    for n in range(2):
+        image = tmp_path / f"{n}.jpg"
+        image.write_bytes(bytes([n]))
+        images.append(image)
+
+    def complete(content, frame_count):
+        assert frame_count == 1
+        assert [part["type"] for part in content] == ["text", "image_url"]
+        return {
+            "choices": [{"message": {"content": '[{"label":"person","bbox_2d":[100,100,300,300]}]'}}],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 10},
+        }
+
+    prediction, responses = predict_clip(images, {"person": "A human"}, "frame", complete)
+    assert [track["boxes"][0]["frame"] for track in prediction["tracks"]] == [0, 1]
+    assert [row["frames"] for row in responses] == [[0], [1]]
+    assert (prediction["input_tokens"], prediction["output_tokens"], prediction["tool_calls"]) == (200, 20, {})
 
 
 def test_pilot_accounts_for_model_and_detector_usage_and_router_cost():

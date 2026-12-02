@@ -5,9 +5,10 @@ import os
 import subprocess
 from pathlib import Path
 
-from alive_labeler.draft import TOOLS, Draft, InvalidCall
+from alive_labeler.draft import Draft, InvalidCall, tool_schemas
 from alive_labeler.falcon import FalconRequestError, falcon_detector, mock_detect
 from alive_labeler.media import image_block
+from alive_labeler.procedure import procedure_prompt, scene_context
 from alive_labeler.taxonomy import ACTIVITIES, COCO_VERSION, class_catalog
 
 LOOSE = """Review the ordered video keyframes and submit verified tracks, scene_analysis and MEVA events.
@@ -41,13 +42,22 @@ DESCRIPTIONS = {
 
 def harness_mode():
     mode = os.environ.get("ALIVE_LABELER_HARNESS", "guided")
-    if mode not in ("guided", "loose"):
-        raise ValueError("ALIVE_LABELER_HARNESS must be guided or loose")
+    if mode not in ("guided", "loose", "procedure"):
+        raise ValueError("ALIVE_LABELER_HARNESS must be guided, loose or procedure")
     return mode
 
 
-def run_review(draft, output, *, url, model, mode, max_tokens=4096, context_window=32768, provider=None):
+def run_review(draft, output, *, url, model, mode, max_tokens=4096, context_window=32768, provider=None, clip_id=None):
     harness = harness_mode()
+    procedure = harness == "procedure"
+    schemas = tool_schemas(len(draft.frames), len(draft.classes), procedure=procedure)
+    descriptions = DESCRIPTIONS
+    if procedure:
+        limit = schemas["detect"]["properties"]["requests"]["maxItems"]
+        descriptions = {
+            **DESCRIPTIONS,
+            "detect": f"Add accepted Falcon boxes from up to {limit} frame and prompt pairs, evaluated in order.",
+        }
     turn_cap = int(os.environ.get("ALIVE_LABELER_MAX_TURNS", "12"))
     if not 1 <= turn_cap <= 2**53 - 1:
         raise ValueError("ALIVE_LABELER_MAX_TURNS must be a positive safe integer")
@@ -62,10 +72,12 @@ def run_review(draft, output, *, url, model, mode, max_tokens=4096, context_wind
         "contextWindow": context_window,
         "maxTokens": max_tokens,
         "provider": provider,
-        "system": SYSTEM if harness == "guided" else LOOSE,
+        "system": procedure_prompt(draft.classes, draft.times, clip_id)
+        if procedure
+        else (SYSTEM if harness == "guided" else LOOSE),
         "harness": harness,
         "sessionFile": str(output / "session.jsonl"),
-        "tools": {name: {"description": DESCRIPTIONS[name], "parameters": schema} for name, schema in TOOLS.items()},
+        "tools": {name: {"description": descriptions[name], "parameters": schema} for name, schema in schemas.items()},
         "prompt": json.dumps(
             {
                 "class_mode": mode,
@@ -115,7 +127,9 @@ def run_review(draft, output, *, url, model, mode, max_tokens=4096, context_wind
                     send({"ok": True})
                 elif method == "tool":
                     try:
-                        result = draft.call(message["name"], message["args"])
+                        result = draft.call(message["name"], message["args"], procedure=procedure)
+                        if procedure and message["name"] == "track":
+                            result["context"] = scene_context(clip_id, draft.times, draft.falcon_peak_counts())
                     except InvalidCall as error:
                         send({"ok": False, "error": str(error)})
                     except FalconRequestError:
@@ -163,7 +177,7 @@ def main():
         if args.falcon_url
         else mock_detect,
     )
-    labels = run_review(draft, args.output, url=args.model_url, model=args.model, mode=args.mode)
+    labels = run_review(draft, args.output, url=args.model_url, model=args.model, mode=args.mode, clip_id=args.clip)
     if labels is None:
         parser.exit(1, "No valid submission; see the Pi trace and draft snapshots.\n")
     (args.output / "labels.json").write_text(json.dumps(labels, indent=2, allow_nan=False) + "\n")

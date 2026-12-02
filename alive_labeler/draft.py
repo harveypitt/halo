@@ -1,4 +1,4 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from copy import deepcopy
 from math import isfinite
 
@@ -106,6 +106,32 @@ TOOLS = {
     "validate": obj({}),
     "submit": obj({}),
 }
+
+
+def tool_schemas(frame_count, class_count, *, procedure=False):
+    if not procedure:
+        return TOOLS
+    requests = TOOLS["detect"]["properties"]["requests"]
+    ops = TOOLS["edit"]["properties"]["ops"]
+    reject = {"op": {**TEXT, "enum": ["reject"]}}
+    return {
+        **TOOLS,
+        "detect": obj({"requests": {**requests, "maxItems": max(requests["maxItems"], frame_count * class_count)}}),
+        "edit": obj(
+            {
+                "ops": {
+                    **ops,
+                    "items": {
+                        "anyOf": [
+                            *ops["items"]["anyOf"],
+                            obj({**reject, "ids": array(TEXT, 1)}),
+                            obj({**reject, "track": TEXT}),
+                        ]
+                    },
+                }
+            }
+        ),
+    }
 
 
 class InvalidCall(ValueError):
@@ -243,13 +269,20 @@ class Draft:
                 for item in items:
                     if item["frame"] >= op["frame"]:
                         item["track"] = new_track
+            elif name == "reject":
+                if "track" in op:
+                    items = self._members(state, op["track"])
+                else:
+                    items = [state["observations"].get(id_) for id_ in (op["ids"] if "ids" in op else [op["id"]])]
+                    if None in items:
+                        raise InvalidCall("unknown observation")
+                for item in items:
+                    item.update(status="rejected", track=item["id"])
             else:
                 if (item := state["observations"].get(op["id"])) is None:
                     raise InvalidCall("unknown observation")
-                if name in ("accept", "reject"):
-                    if name == "reject":
-                        item["track"] = item["id"]
-                    item["status"] = "accepted" if name == "accept" else "rejected"
+                if name == "accept":
+                    item["status"] = "accepted"
                 elif name == "relabel":
                     self._class(op["class"])
                     item.update({"class": op["class"], "track": item["id"]})
@@ -320,10 +353,43 @@ class Draft:
                     raise InvalidCall("each event actor needs a track observation on an evidence frame")
         return deepcopy({"schema_version": 1, "tracks": tracks, "scene_analysis": scene, "events": events})
 
-    def call(self, name, args):
-        if self.submitted or name not in TOOLS:
+    def falcon_peak_counts(self):
+        by_frame = Counter(
+            (item["class"], item["frame"])
+            for item in self.state["observations"].values()
+            if item.get("source") == "falcon" and item["status"] == "accepted"
+        )
+        return {
+            "classes": {
+                label: {"peak_count": max((by_frame[label, frame] for frame in range(len(self.frames))), default=0)}
+                for label in self.classes
+            },
+        }
+
+    def _delta(self, state):
+        before, after = self.state["observations"], state["observations"]
+        status = Counter(item["status"] for item in after.values())
+        return {
+            "revision": state["revision"],
+            "observations": [
+                {key: item[key] for key in ("id", "class", "frame", "status", "track")}
+                | {"box": [round(value, 3) for value in item["box"]]}
+                for id_, item in after.items()
+                if item != before.get(id_)
+            ],
+            "counts": {
+                **{key: status[key] for key in ("accepted", "pending", "rejected")},
+                "tracks": len({item["track"] for item in after.values() if item["status"] == "accepted"}),
+                "events": len(state["events"]),
+                "scene_set": state["scene_analysis"] is not None,
+            },
+        }
+
+    def call(self, name, args, *, procedure=False):
+        schemas = tool_schemas(len(self.frames), len(self.classes), procedure=procedure)
+        if self.submitted or name not in schemas:
             raise InvalidCall("task is finished or tool is unknown")
-        check(args, TOOLS[name])
+        check(args, schemas[name])
         if name in ("view_frame", "view_track"):
             if name == "view_frame":
                 frame = args["frame"]
@@ -350,7 +416,16 @@ class Draft:
                 result = self.detector(self._frame(frame), prompt["text"])
                 self.detections.append(result)
                 for item in result.boxes:
-                    self._new(state, frame, prompt["class"], item["box"], "pending", item.get("score"))
+                    observation = self._new(
+                        state,
+                        frame,
+                        prompt["class"],
+                        item["box"],
+                        "accepted" if procedure else "pending",
+                        item.get("score"),
+                    )
+                    if procedure:
+                        observation["source"] = "falcon"
         elif name == "track":
             self._track(state)
             validate_tracks(self._tracks(state), len(self.frames), self.classes)
@@ -358,5 +433,6 @@ class Draft:
             self._edit(state, args["ops"])
             validate_tracks(self._tracks(state), len(self.frames), self.classes)
         state["revision"] += 1
+        result = self._delta(state) if procedure else {"draft": deepcopy(state)}
         self.state = state
-        return {"draft": deepcopy(state)}
+        return result

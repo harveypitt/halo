@@ -313,5 +313,77 @@ def test_pi_tool_cap_and_turn_budget(pi_installed, draft, model_server, tmp_path
         assert ("next" in budget) == (mode == "guided")
 
 
+def test_procedure_accepts_full_grid_and_exposes_compact_context(
+    pi_installed, draft, model_server, tmp_path, monkeypatch
+):
+    url, requests, responses = model_server
+    monkeypatch.setenv("ALIVE_LABELER_HARNESS", "procedure")
+    monkeypatch.setenv("ALIVE_LABELER_MAX_TURNS", "6")
+    draft.frames *= 4
+    draft.times = tuple(index * 0.5 for index in range(8))
+    draft.classes["vehicle"] = "A motor vehicle."
+    draft.detector = lambda _, __: Detection([{"box": [0.10049, *BOX[1:]]}])
+    clip_id = "2018-03-07.16-55-06.17-00-06.school.G336"
+    queries = [
+        {"frame": frame, "prompt": {"class": label, "text": prompt}}
+        for label, prompt in (
+            ("person", "person"),
+            ("bike", "bicycle, kick scooter or skateboard"),
+            ("vehicle", "motor vehicle"),
+        )
+        for frame in range(8)
+    ]
+    responses.extend(
+        [
+            "People, vehicles and bicycles are visible.",
+            ("detect", {"requests": queries}),
+            ("track", {}),
+            (
+                "edit",
+                {
+                    "ops": [
+                        {"op": "reject", "track": "byte:bike:8"},
+                        {"op": "reject", "ids": ["1", "2"]},
+                        {"op": "set_scene", "scene_analysis": SCENE},
+                        {"op": "set_events", "events": []},
+                    ]
+                },
+            ),
+            ("submit", {}),
+        ]
+    )
+    output = tmp_path / "procedure"
+    labels = run_review(draft, output, url=url, model="mock", mode="custom", clip_id=clip_id)
+    assert len(draft.detections) == 24
+    assert all(track["class"] != "bike" for track in labels["tracks"])
+    assert sum(len(track["boxes"]) for track in labels["tracks"]) == 14
+    assert labels["tracks"][0]["boxes"][0]["box"][0] == 0.10049
+    assert "tools" not in requests[0]
+    trace = [json.loads(line) for line in (output / "session.jsonl").read_text().splitlines()]
+    assert trace[0]["annotationTools"]["detect"]["parameters"]["properties"]["requests"]["maxItems"] == 24
+    prompt = trace[0]["annotationSystemPrompt"]
+    assert (
+        "SCENE ANALYSIS RULES" in prompt
+        and "MANDATORY WHOLE-FRAME REVIEW" in prompt
+        and "2. Call detect once" in prompt
+    )
+    results = {
+        message["toolName"]: message["content"]
+        for entry in trace
+        if (message := entry.get("message", {})).get("role") == "toolResult"
+    }
+    detect, track, edit = (json.loads(results[name][0]["text"]) for name in ("detect", "track", "edit"))
+    assert "draft" not in detect
+    assert set(detect["observations"][0]) == {"id", "class", "frame", "status", "track", "box"}
+    assert detect["observations"][0]["box"] == BOX
+    assert detect["counts"]["accepted"] == 24 and detect["counts"]["pending"] == 0
+    assert track["context"]["camera_name"] == "G336" and track["context"]["site_name"] == "school"
+    assert track["context"]["clip_duration_s"] == 3.5 and track["context"]["event_start_clip_offset_s"] == 0
+    assert track["context"]["detector_summary"]["classes"]["person"] == {"peak_count": 1}
+    assert len(edit["observations"]) == edit["counts"]["rejected"] == 10
+    budget = json.loads(results["edit"][-1]["text"])
+    assert budget["turns_remaining"] == 2 and "set_events" in budget["next"]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

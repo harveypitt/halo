@@ -45,7 +45,7 @@ def no_teacher_route(messages):
     )
 
 
-def review_clip(frames, times, classes, detect, output, *, url, model, provider=None):
+def review_clip(frames, times, classes, detect, output, *, url, model, provider=None, clip_id=None):
     detections = []
 
     def record_detection(frame, prompt):
@@ -55,7 +55,7 @@ def review_clip(frames, times, classes, detect, output, *, url, model, provider=
 
     def review(directory, policy):
         draft = Draft(frames, times, classes, record_detection)
-        result = run_review(draft, directory, url=url, model=model, mode="custom", provider=policy)
+        result = run_review(draft, directory, url=url, model=model, mode="custom", provider=policy, clip_id=clip_id)
         trace = directory / "session.jsonl"
         messages = [e["message"] for e in selected_trace(trace) if e["type"] == "message"]
         write_json(directory / "white-circle.json", white_circle_row(trace))
@@ -126,6 +126,7 @@ def run_pilot(manifest, directory, *, arm, detect, qwen_url=None, qwen_model=QWE
                 url=url,
                 model=model,
                 provider=STRICT if arm == "teacher" else None,
+                clip_id=clip["id"],
             )
         result["elapsed_s"] = monotonic() - start
         write_json(output / "prediction.json", result)

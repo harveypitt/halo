@@ -20,7 +20,8 @@ async function main() {
   const maxTurns = Number(process.env.ALIVE_LABELER_MAX_TURNS ?? "12");
   if (!Number.isSafeInteger(maxTurns) || maxTurns < 1) throw new Error("invalid turn limit");
   const guided = config.harness === "guided";
-  const toolLimit = guided ? 8 : 16;
+  const procedure = config.harness === "procedure";
+  const toolLimit = guided || procedure ? 8 : 16;
   let turns = 0;
   let toolOrder = [];
   const cwd = process.cwd();
@@ -59,6 +60,8 @@ async function main() {
           const budget = { turns_remaining };
           if (guided && turns_remaining === 2) {
             budget.next = "Finish with one batched edit to resolve pending boxes and set scene_analysis, then submit.";
+          } else if (procedure && turns_remaining <= 2) {
+            budget.next = "Skip to steps 6 and 7: one edit with set_scene and set_events, then submit.";
           }
           return { message: {
             ...event.message,

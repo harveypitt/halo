@@ -186,11 +186,27 @@ listed evidence frame. Scene levels do not add event types.
 
 ## Tools
 
-Set `ALIVE_LABELER_HARNESS=guided` (default) or `loose`. Both modes start with a text-only
-description of the keyframes to ground subsequent detection queries. Both execute calls in order,
+Set `ALIVE_LABELER_HARNESS=guided` (default), `loose`, or `procedure`. All modes start with a
+text-only description of the keyframes to ground subsequent detection queries, execute calls in order,
 return the remaining turn count, and stop at `ALIVE_LABELER_MAX_TURNS` (default 12).
 Guided allows eight tool calls per turn and prompts for one final edit and submit with two turns
 left. Loose omits the step guidance and allows up to 16 calls per turn as a safety limit.
+
+Procedure gives the model a numbered checklist and one worked `detect` example. Its first
+detector batch uses generic prompts for every class and sampled frame: `person`, `motor vehicle`,
+and `bicycle, kick scooter or skateboard` in the MEVA pilot. Other classes use their catalog
+definition. The model still has to call `detect`; Python does not prefill the draft before it runs.
+Procedure allows eight calls per turn and sizes each detection batch for the full class-by-frame
+grid (24 requests in the pilot). It counts Falcon proposals as accepted, then asks the model to
+track, inspect, and reject false boxes by ID list or reject an entire track by ID. Draft edits
+return changed boxes and track assignments plus counts, rounding only the returned display
+coordinates to three decimals. Stored boxes and final labels keep their original precision.
+
+Scene analysis follows intel-v1's whole-frame review, who/what/where, and severity rules.
+The prompt shows the MEVA camera and site when supplied, the sampled time window, and unknown
+context as null. After `track`, the context includes peak simultaneous Falcon box counts by
+class. With two or fewer turns left, procedure directs the model to set scene and events in
+one edit, then submit.
 
 | Tool | Arguments and result |
 |---|---|
@@ -210,6 +226,8 @@ The tool schemas in `alive_labeler/draft.py` define all operation arguments.
 A run writes `session.jsonl` (Pi's selected path, with the effective annotation prompt and tool
 schemas in its header) and `snapshots/<entry-id>.json` (Python's draft at each assistant/tool step).
 `labels.json` contains the submitted result.
+Pilot traces and native grounding responses are stored under the Git-ignored `alive_labeler/traces/`
+directory, with a separate directory per run and no upload to White Circle.
 
 ```bash
 python -m alive_labeler.export halo "$HOME/halo-meva-reviews/$clip/session.jsonl" > train-row.jsonl
@@ -233,7 +251,33 @@ Pixel accuracy is measured in the local eval.
 
 Keep the five pilot clips identical across baselines: Falcon with fixed prompts and ByteTrack,
 base Qwen3-VL-4B with Pi's tools, teacher with Pi's tools, and base Qwen boxing raw frames without
-tools. The review CLI handles the two tool-assisted baselines. Raw Qwen still needs a runner.
+tools. The review CLI handles the two tool-assisted baselines.
+
+### Raw Qwen3-VL grounding
+
+Run `clip` for one request containing all marked keyframes, or `frame` for one request per
+keyframe. Both ask for integer `bbox_2d` coordinates on the model's 0–1000 grid and convert to
+normalized `xyxy` for scoring. There is no detector, tracking, event prediction or Pi tool loop.
+
+```bash
+python -m alive_labeler.raw_qwen --data "$HOME/halo-meva-pilot/clips.json" \
+  --url "$QWEN_URL/v1" --model Qwen/Qwen3-VL-4B-Instruct --mode frame \
+  --old alive_labeler/traces/qwen-raw-five-clip \
+  --output alive_labeler/traces/qwen4b-native-frame
+```
+
+Set `ALIVE_LABELER_API_KEY` to the endpoint credential. Omit `--old` when the archived 0–1
+predictions are unavailable. Mean best IoU averages, for every MEVA box, the highest IoU
+with a predicted box of the same class in the same frame, using zero when there is no
+candidate. This metric measures both coverage and localization. In both native arms every
+prediction is a singleton, so stationary-ignore cannot improve their score.
+
+In the separate Pi tool loop, the initial draft is empty and the first model turn describes
+the frames without tools. A later `detect` call appends Falcon boxes as pending observations;
+it does not replace earlier detections. `edit` can accept, reject, relabel, resize or add
+boxes. `track` can regroup accepted boxes without changing their coordinates. The model
+gets the draft as structured tool output and cannot read or write saved `detections.json`.
+The standalone Falcon baseline writes that file; the review runner does not load it.
 
 With one successful review subdirectory per clip ID:
 
