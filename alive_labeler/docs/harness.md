@@ -70,11 +70,13 @@ then served all 120 baseline detections and 31 teacher detections without a requ
 The input manifest SHA-256 was
 `28b486ec6339ef2e2654c6e29c65164c824eb877c94e7a60e442a9f2e40ecc11`.
 
-| Arm | mAP@0.5 | Precision at 50% recall | IDF1 | Event F1 | Tool calls / clip | Tokens / clip | Estimated USD / clip |
-| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
-| Falcon + ByteTrack | 4.09% | Not reached (31.63% recall) | 21.16% | 0.00% | 27.0 | 14,665.4 | $0.00249 |
-| Base Qwen + tools | 0.00% | Not reached (0.00% recall) | 0.00% | 0.00% | 37.6 | 254,883 | $0.03184 |
-| Qwen3.5-397B-A17B teacher + tools | 0.00% | Not reached (0.00% recall) | 0.00% | 0.00% | 11.8 | 162,344.2 | $0.05549 |
+| Original arm | MEVA recall | Strict mAP@0.5 | Stationary-ignore mAP@0.5 | Precision at 50% recall | IDF1 | Event F1 | Tool calls / clip | Tokens / clip | Estimated USD / clip |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Falcon + ByteTrack | 31.63% | 4.09% | 13.82% | Not reached | 21.16% | 0.00% | 27.0 | 14,665.4 | $0.00249 |
+| Base Qwen + tools | 0.00% | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 37.6 | 254,883 | $0.03184 |
+| Qwen3.5-397B-A17B teacher + tools | 0.00% | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 11.8 | 162,344.2 | $0.05549 |
+
+The stationary-ignore column was computed from the saved predictions, without new inference.
 
 Falcon calls per clip were 24 detections and 3 tracking operations. The teacher made
 59 tool calls across five clips and used strict OpenRouter routing for all five, with no
@@ -190,7 +192,8 @@ with cleared output rights; split at the source or scene level before sampling.
 
 The White Circle row matches Halo's `ScoringSample` prompt, completion, tools and final answer.
 It is text-only and does not send anything to the API. Use it to score tool use and consistency
-with the stated evidence. Pixel accuracy is measured in the local eval.
+with the stated evidence. See the [candidate failure tests](failure-modes.md).
+Pixel accuracy is measured in the local eval.
 
 ## Evaluation
 
@@ -206,9 +209,11 @@ python -m alive_labeler.eval --model pi --data "$HOME/halo-meva-pilot/clips.json
 ```
 
 **Recall at IoU 0.5 against annotated MEVA tracks is the headline object metric.** MEVA annotates
-tracks during labeled activities, not every moving or stationary object in the frame. Precision
+tracks during labeled activities, not every moving or stationary object in the frame
+(*MEVA Annotation Definitions*, p. 21). Precision
 and mAP against MEVA are indicative only; a real object outside an annotated activity may count
-as an unmatched prediction. A single frame cannot establish motion.
+as an unmatched prediction. A single frame cannot establish motion; object detection and
+motion classification are separate tasks.
 
 `--stationary-ignore` also reports mAP without penalizing unmatched stationary predictions.
 A track is stationary if it has at least two boxes and no pair of centers is farther than 0.25

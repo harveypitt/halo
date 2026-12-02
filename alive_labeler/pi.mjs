@@ -22,7 +22,7 @@ async function main() {
   const guided = config.harness === "guided";
   const toolLimit = guided ? 8 : 16;
   let turns = 0;
-  let calls = 0;
+  let toolOrder = [];
   const cwd = process.cwd();
   const manager = SessionManager.inMemory(cwd);
   const settings = SettingsManager.inMemory({
@@ -51,6 +51,9 @@ async function main() {
         if (event.message.role === "assistant" || event.message.role === "toolResult") {
           await rpc("capture");
         }
+        if (event.message.role === "assistant") {
+          toolOrder = event.message.content.filter((part) => part.type === "toolCall").map((part) => part.id);
+        }
         if (event.message.role === "toolResult") {
           const turns_remaining = maxTurns - turns;
           const budget = { turns_remaining };
@@ -71,11 +74,11 @@ async function main() {
           } };
         }
       });
-      pi.on("tool_call", () => {
+      pi.on("tool_call", (event) => {
         if (turns === 1) {
           return { block: true, reason: "First describe what you see across the keyframes without tools." };
         }
-        if (++calls > toolLimit) {
+        if (toolOrder.indexOf(event.toolCallId) >= toolLimit) {
           return { block: true, reason: `Tool limit: at most ${toolLimit} calls per turn.` };
         }
       });
@@ -105,16 +108,21 @@ async function main() {
     })),
   });
   session.agent.toolExecution = "sequential";
-  session.agent.onPayload = (payload) => ({
-    ...payload,
-    ...(config.provider ? { provider: config.provider, reasoning: { enabled: false } } : {}),
-    ...(turns === 1 ? { tool_choice: "none" } : {}),
-  });
+  session.agent.onPayload = (payload) => {
+    const request = {
+      ...payload,
+      ...(config.provider ? { provider: config.provider, reasoning: { enabled: false } } : {}),
+    };
+    if (turns === 1) {
+      delete request.tools;
+      delete request.tool_choice;
+    }
+    return request;
+  };
   const stream = session.agent.streamFunction;
   session.agent.streamFunction = (...args) => {
     if (turns >= maxTurns) throw new Error("Turn limit reached");
     turns += 1;
-    calls = 0;
     return stream(...args);
   };
   const finishTurn = session.agent.finishTurn;

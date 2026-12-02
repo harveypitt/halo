@@ -225,11 +225,11 @@ def test_pi_session_images_tool_allowlist_and_exports(pi_installed, draft, model
     labels = run_review(draft, output, url=url, model="mock", mode="custom", provider=provider)
     assert labels["tracks"][0]["boxes"][0]["box"] == BOX
     assert len(requests) == 5
-    assert requests[0]["tool_choice"] == "none"
+    assert "tools" not in requests[0] and "tool_choice" not in requests[0]
     assert all(request["provider"] == provider for request in requests)
     assert all(request["reasoning"] == {"enabled": False} for request in requests)
     assert requests[0]["messages"][0] == {"role": "system", "content": SYSTEM}
-    assert {item["function"]["name"] for item in requests[0]["tools"]} == TOOLS.keys()
+    assert {item["function"]["name"] for item in requests[1]["tools"]} == TOOLS.keys()
     assert [part["type"] for part in requests[0]["messages"][1]["content"]].count("image_url") == 2
     tool, synthetic = requests[3]["messages"][-2:]
     assert tool["role"] == "tool" and tool["tool_call_id"] == "call-2-0"
