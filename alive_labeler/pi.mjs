@@ -24,6 +24,9 @@ async function main() {
   const toolLimit = guided || procedure ? 8 : 16;
   let turns = 0;
   let toolOrder = [];
+  let omittedViewImageIds = [];
+  const contextOmissions = [];
+  const viewImagePlaceholder = "[Earlier view image omitted.]";
   const cwd = process.cwd();
   const manager = SessionManager.inMemory(cwd);
   const settings = SettingsManager.inMemory({
@@ -48,6 +51,20 @@ async function main() {
     disabledBuiltinExtensions: ["mcp"],
     extensionFactories: [(pi) => {
       pi.on("before_agent_start", () => ({ systemPrompt: config.system }));
+      if (config.latestViewOnly) {
+        pi.on("context", ({ messages }) => {
+          const views = messages.filter((message) =>
+            message.role === "toolResult" && ["view_frame", "view_track"].includes(message.toolName) &&
+            message.content.some((part) => part.type === "image"));
+          const ids = new Set(views.slice(0, -1).map((message) => message.toolCallId));
+          omittedViewImageIds = [...ids];
+          return { messages: messages.map((message) =>
+            message.role === "toolResult" && ids.has(message.toolCallId)
+              ? { ...message, content: message.content.map((part) =>
+                part.type === "image" ? { type: "text", text: viewImagePlaceholder } : part) }
+              : message) };
+        });
+      }
       pi.on("message_end", async (event) => {
         if (event.message.role === "assistant" || event.message.role === "toolResult") {
           await rpc("capture");
@@ -61,7 +78,9 @@ async function main() {
           if (guided && turns_remaining === 2) {
             budget.next = "Finish with one batched edit to resolve pending boxes and set scene_analysis, then submit.";
           } else if (procedure && turns_remaining <= 2) {
-            budget.next = "Skip to steps 6 and 7: call set_scene and set_events in the same turn, then submit with {}.";
+            budget.next = config.procedureFinish === "edit"
+              ? "Skip to steps 6 and 7: one edit with set_scene and set_events, then submit."
+              : "Skip to steps 6 and 7: call set_scene and set_events in the same turn, then submit with {}.";
           }
           return { message: {
             ...event.message,
@@ -126,6 +145,7 @@ async function main() {
   session.agent.streamFunction = (...args) => {
     if (turns >= maxTurns) throw new Error("Turn limit reached");
     turns += 1;
+    if (config.latestViewOnly) contextOmissions.push(omittedViewImageIds);
     return stream(...args);
   };
   const finishTurn = session.agent.finishTurn;
@@ -144,6 +164,14 @@ async function main() {
     entries[0].annotationSystemPrompt = config.system;
     entries[0].annotationTools = config.tools;
     entries[0].annotationHarness = config.harness;
+    entries[0].annotationMaxTokens = config.maxTokens;
+    if (config.latestViewOnly) {
+      entries[0].annotationViewContext = {
+        keyframeMaxPixels: config.keyframeMaxPixels,
+        placeholder: viewImagePlaceholder,
+        omittedToolCallIdsByTurn: contextOmissions,
+      };
+    }
     writeFileSync(config.sessionFile, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
     session.dispose();
   }

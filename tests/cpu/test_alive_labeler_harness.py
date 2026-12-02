@@ -13,7 +13,7 @@ from alive_labeler.draft import TOOLS, Draft, InvalidCall
 from alive_labeler.eval import reviewed_prediction
 from alive_labeler.export import halo_row, white_circle_row
 from alive_labeler.falcon import Detection, FalconRequestError
-from alive_labeler.review import SYSTEM, run_review
+from alive_labeler.review import QWEN_KEYFRAME_MAX_PIXELS, SYSTEM, run_review
 from alive_labeler.taxonomy import ACTIVITIES, class_catalog
 
 BOX = [0.1, 0.2, 0.4, 0.8]
@@ -403,6 +403,57 @@ def test_procedure_accepts_full_grid_and_exposes_compact_context(
     assert len(edit["observations"]) == edit["counts"]["rejected"] == 10
     budget = json.loads(results["edit"][-1]["text"])
     assert budget["turns_remaining"] == 2 and "set_events" in budget["next"]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="overlays need FFmpeg")
+def test_procedure_context_replays_the_latest_view_for_each_turn(
+    pi_installed, draft, model_server, monkeypatch, tmp_path
+):
+    monkeypatch.setenv("ALIVE_LABELER_HARNESS", "procedure")
+    monkeypatch.setenv("ALIVE_LABELER_PROCEDURE_QWEN_CONTEXT", "1")
+    monkeypatch.setenv("ALIVE_LABELER_PROCEDURE_MAX_TOKENS", "4096")
+    monkeypatch.setenv("ALIVE_LABELER_PROCEDURE_FINISH", "edit")
+    monkeypatch.setenv("ALIVE_LABELER_MAX_TURNS", "5")
+    Image.new("RGB", (1920, 1080), "blue").save(draft.frames[0])
+    url, requests, responses = model_server
+    responses.extend(
+        [
+            "A quiet scene.",
+            ("view_frame", {"frame": 0}),
+            ("view_frame", {"frame": 1}),
+            ("edit", {"ops": [{"op": "set_scene", "scene_analysis": SCENE}, {"op": "set_events", "events": []}]}),
+            ("submit", {}),
+        ]
+    )
+    output = tmp_path / "windowed"
+    assert run_review(draft, output, url=url, model="mock", mode="custom") is not None
+    assert all(r.get("max_tokens", r.get("max_completion_tokens")) == 4096 for r in requests)
+    assert {"set_scene", "set_events"}.isdisjoint(tool["function"]["name"] for tool in requests[1]["tools"])
+    first_image = next(
+        part["image_url"]["url"]
+        for m in requests[0]["messages"]
+        if m["role"] == "user"
+        for part in m["content"]
+        if part["type"] == "image_url"
+    )
+    with Image.open(io.BytesIO(base64.b64decode(first_image.split(",", 1)[1]))) as image:
+        assert image.size == (1504, 832)
+        assert image.width * image.height <= QWEN_KEYFRAME_MAX_PIXELS
+    third, fourth, fifth = (json.dumps(r["messages"]) for r in requests[2:])
+    assert "[Earlier view image omitted.]" not in third
+    assert fourth.count("[Earlier view image omitted.]") == fifth.count("[Earlier view image omitted.]") == 1
+    assert third.count("data:image/") == fourth.count("data:image/") == fifth.count("data:image/") == 3
+    session = output / "session.jsonl"
+    context = json.loads(session.read_text().splitlines()[0])["annotationViewContext"]
+    assert context["keyframeMaxPixels"] == QWEN_KEYFRAME_MAX_PIXELS
+    assert [len(turn) for turn in context["omittedToolCallIdsByTurn"]] == [0, 0, 0, 1, 1]
+    with pytest.raises(ValueError, match="require a target"):
+        halo_row(session)
+    replay = halo_row(session, turn=4)["conversation"]
+    assert replay.count("data:image/") == 3 and replay.count(context["placeholder"]) == 1
+    assert replay.count(first_image) == 1 and json.loads(replay)[-1]["tool_calls"][0]["function"]["name"] == "edit"
+    request_attachment = requests[3]["messages"][-1]["content"][-1]["image_url"]["url"]
+    assert json.loads(replay)[-2]["content"][-1]["image"] == request_attachment
 
 
 if __name__ == "__main__":

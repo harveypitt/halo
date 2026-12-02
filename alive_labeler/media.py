@@ -1,5 +1,7 @@
 import base64
 import io
+import math
+import mimetypes
 import subprocess
 
 from PIL import Image
@@ -7,6 +9,22 @@ from PIL import Image
 
 def image_block(data, mime="image/png"):
     return {"type": "image", "mimeType": mime, "data": base64.b64encode(data).decode("ascii")}
+
+
+def keyframe_image(path, max_pixels=None):
+    mime = mimetypes.guess_type(path)[0] or "image/png"
+    if max_pixels is not None:
+        with Image.open(path) as image:
+            width, height = image.size
+            factor = 32
+            if math.ceil(width / factor) * math.ceil(height / factor) * factor**2 > max_pixels:
+                scale = min(1.0, math.sqrt(max_pixels / (width * height)))
+                size = tuple(max(factor, int(length * scale // factor) * factor) for length in image.size)
+                resized = image.convert("RGB").resize(size, Image.Resampling.LANCZOS)
+                output = io.BytesIO()
+                resized.save(output, format="JPEG", quality=90)
+                return image_block(output.getvalue(), "image/jpeg")
+    return image_block(path.read_bytes(), mime)
 
 
 def frame_overlay(path, items):

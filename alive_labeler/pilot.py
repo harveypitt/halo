@@ -45,7 +45,9 @@ def no_teacher_route(messages):
     )
 
 
-def review_clip(frames, times, classes, detect, output, *, url, model, provider=None, clip_id=None):
+def review_clip(
+    frames, times, classes, detect, output, *, url, model, provider=None, clip_id=None, allow_fallback=True
+):
     detections = []
 
     def record_detection(frame, prompt):
@@ -71,11 +73,12 @@ def review_clip(frames, times, classes, detect, output, *, url, model, provider=
     training_eligible = True if provider else None
     if provider and labels is None and no_teacher_route(messages):
         training_eligible = False
-        labels, fallback_messages = review(
-            output / "fallback",
-            {k: v for k, v in provider.items() if k not in {"require_parameters", "enforce_distillable_text"}},
-        )
-        messages += fallback_messages
+        if allow_fallback:
+            labels, fallback_messages = review(
+                output / "fallback",
+                {k: v for k, v in provider.items() if k not in {"require_parameters", "enforce_distillable_text"}},
+            )
+            messages += fallback_messages
     if labels is not None:
         write_json(output / "labels.json", labels)
     errors = [m.get("errorMessage") for m in messages if m["role"] == "assistant" and m.get("errorMessage")]
@@ -90,7 +93,7 @@ def review_clip(frames, times, classes, detect, output, *, url, model, provider=
     return prediction
 
 
-def run_pilot(manifest, directory, *, arm, detect, qwen_url=None, qwen_model=QWEN, qwen_rate=1.0):
+def run_pilot(manifest, directory, *, arm, detect, qwen_url=None, qwen_model=QWEN, qwen_rate=1.0, allow_fallback=True):
     data = json.loads(manifest.read_text())
     clips = data["clips"]
     directory.mkdir(parents=True, exist_ok=False)
@@ -127,6 +130,7 @@ def run_pilot(manifest, directory, *, arm, detect, qwen_url=None, qwen_model=QWE
                 model=model,
                 provider=STRICT if arm == "teacher" else None,
                 clip_id=clip["id"],
+                allow_fallback=allow_fallback,
             )
         result["elapsed_s"] = monotonic() - start
         write_json(output / "prediction.json", result)
@@ -169,6 +173,7 @@ def main():
     parser.add_argument("--qwen-url")
     parser.add_argument("--qwen-model", default=QWEN)
     parser.add_argument("--qwen-rate", type=float, default=1.0, help="Qwen endpoint USD per hour")
+    parser.add_argument("--strict-teacher", action="store_true", help="Do not fall back to non-distillable routing")
     args = parser.parse_args()
     if args.arm == "qwen" and not args.qwen_url:
         parser.error("--qwen-url is required for the qwen arm")
@@ -183,6 +188,7 @@ def main():
         qwen_url=args.qwen_url,
         qwen_model=args.qwen_model,
         qwen_rate=args.qwen_rate,
+        allow_fallback=not args.strict_teacher,
     )
 
 

@@ -1,13 +1,12 @@
 import argparse
 import json
-import mimetypes
 import os
 import subprocess
 from pathlib import Path
 
 from alive_labeler.draft import Draft, InvalidCall, tool_schemas
 from alive_labeler.falcon import FalconRequestError, falcon_detector, mock_detect
-from alive_labeler.media import image_block
+from alive_labeler.media import keyframe_image
 from alive_labeler.procedure import procedure_prompt, scene_context
 from alive_labeler.taxonomy import ACTIVITIES, COCO_VERSION, class_catalog
 
@@ -40,6 +39,7 @@ DESCRIPTIONS = {
     "validate": "Check whether the current draft can be submitted.",
     "submit": "Validate and submit the current draft and end the review.",
 }
+QWEN_KEYFRAME_MAX_PIXELS = 1280 * 32 * 32
 
 
 def harness_mode():
@@ -52,9 +52,17 @@ def harness_mode():
 def run_review(draft, output, *, url, model, mode, max_tokens=None, context_window=32768, provider=None, clip_id=None):
     harness = harness_mode()
     procedure = harness == "procedure"
+    finish = os.environ.get("ALIVE_LABELER_PROCEDURE_FINISH", "standalone") if procedure else "standalone"
+    if finish not in ("standalone", "edit"):
+        raise ValueError("ALIVE_LABELER_PROCEDURE_FINISH must be standalone or edit")
+    qwen_context = procedure and os.environ.get("ALIVE_LABELER_PROCEDURE_QWEN_CONTEXT") == "1"
     if max_tokens is None:
-        max_tokens = 8192 if procedure else 4096
+        max_tokens = int(os.environ.get("ALIVE_LABELER_PROCEDURE_MAX_TOKENS", "8192")) if procedure else 4096
+    if max_tokens < 1:
+        raise ValueError("max_tokens must be positive")
     schemas = tool_schemas(len(draft.frames), len(draft.classes), procedure=procedure)
+    if finish == "edit":
+        schemas = {name: schema for name, schema in schemas.items() if name not in ("set_scene", "set_events")}
     descriptions = DESCRIPTIONS
     if procedure:
         limit = schemas["detect"]["properties"]["requests"]["maxItems"]
@@ -76,10 +84,13 @@ def run_review(draft, output, *, url, model, mode, max_tokens=None, context_wind
         "contextWindow": context_window,
         "maxTokens": max_tokens,
         "provider": provider,
-        "system": procedure_prompt(draft.classes, draft.times, clip_id)
+        "system": procedure_prompt(draft.classes, draft.times, clip_id, finish=finish)
         if procedure
         else (SYSTEM if harness == "guided" else LOOSE),
         "harness": harness,
+        "procedureFinish": finish,
+        "keyframeMaxPixels": QWEN_KEYFRAME_MAX_PIXELS if qwen_context else None,
+        "latestViewOnly": qwen_context,
         "sessionFile": str(output / "session.jsonl"),
         "tools": {name: {"description": descriptions[name], "parameters": schema} for name, schema in schemas.items()},
         "prompt": json.dumps(
@@ -92,9 +103,7 @@ def run_review(draft, output, *, url, model, mode, max_tokens=None, context_wind
                 "max_turns": turn_cap,
             }
         ),
-        "images": [
-            image_block(path.read_bytes(), mimetypes.guess_type(path)[0] or "image/png") for path in draft.frames
-        ],
+        "images": [keyframe_image(path, QWEN_KEYFRAME_MAX_PIXELS if qwen_context else None) for path in draft.frames],
     }
     with subprocess.Popen(
         ["node", worker],

@@ -182,6 +182,63 @@ threshold after tool images and reached 31,459 tokens. The four length stops occ
 turns with 31,287–31,459 prompt tokens and one reported output token each. The full
 output budget did not fit those turns; the traces do not explain the one-token stops.
 
+#### Teacher regression by clip
+
+The 19.07% run is `alive_labeler/traces/meva-procedure-teacher-ready/`. It used a
+4,096-token cap and finalization through `edit`. The 1.86% run is
+`alive_labeler/traces/meva-procedure-8k-teacher/`. It used an 8,192-token cap and standalone
+finalization. Both used strict routing. Each sequence below begins after turn 1, the
+text-only description. A semicolon separates turns; calls joined by `+` shared a turn.
+Full batches sent these exact prompts on frames 0–7: `person`, `motor vehicle`, and
+`bicycle, kick scooter or skateboard`.
+
+| Clip | 4,096 + edit, from turn 2 | 8,192 + standalone, from turn 2 |
+| --- | --- | --- |
+| G336 | Full detect; track; length stop (T4). No rejects or finalization. | Same 24 queries and same 238 rounded proposals; text stop (T3). No rejects or finalization. |
+| G339 | Full detect; track; edit rejected 46 IDs; view frame 0; length stop (T6). | Track; view frame 0; same 24 queries and same 132 rounded proposals; malformed reject edit (missing `ops`); corrected reject of 42 IDs; edits adding 1, 7 and 8 boxes; length stop (T10). Neither submitted. |
+| G329 | Full detect; track; view tracks 1 and 9 on T4–5; invalid views of tracks 2–6 on T6–10; one edit set scene and events; submit T12 (12 matches). | Person-only batch across all 8 frames produced the same 20 person proposals; track; view tracks 1 and 9; invalid views of tracks 2 and 3; view frames 3 and 5; set scene; set two events; validate failed T12 because an event actor had no observation on an evidence frame. No submit. No rejects in either run. |
+| G421 | Track; view frame 0; four edits added 96 boxes across frames 0–7; edit set scene; edit set events; submit T10 (29 matches). | Track; view frame 0; one edit added 12 boxes on frame 0; track; view track 1; view tracks 2 + 3 + 4; set scene; set one event; validate passed; submit T11 (4 matches). Neither run called detect or reject. |
+| G420 | Empty detect rejected by schema; one person query on frame 0; view frame 0; reject ID 1; track; edit set scene; empty submit T8. | Full detect (8 person proposals); track; reject track `byte:person:1`; set scene; set empty events; empty submit T7. No annotated boxes on either run. |
+
+The measured loss is 37 matches out of 215 labels: 25 from reduced manual frame coverage
+on G421, and 12 from G329 failing to submit. G329's standalone writes succeeded but used
+separate turns; validation consumed the last turn. G421 changed behavior at turn 5, before
+calling either finalization tool. G336 and G339 already contributed zero with the smaller
+cap, and the teacher's length stops reported only one output token. The traces therefore
+do not support a simple cap or tool-implementation failure. The changed behavior and
+timing are observable; how much comes from the cap, finalization interface or natural
+variation requires repeats. The legacy prompt and tool schemas match the archived
+4,096-token arm.
+
+For isolation, set `ALIVE_LABELER_HARNESS=procedure`,
+`ALIVE_LABELER_PROCEDURE_MAX_TOKENS=4096|8192`, and
+`ALIVE_LABELER_PROCEDURE_FINISH=edit|standalone`. Use the pilot's `--strict-teacher`
+flag to prevent provider fallback. Keep the Qwen context changes disabled for those runs.
+
+#### Qwen 4B context
+
+Enable `ALIVE_LABELER_PROCEDURE_QWEN_CONTEXT=1` for procedure reviews. It caps keyframes
+at `max_pixels = 1280 * 32 * 32 = 1,310,720`. The
+[Qwen3-VL README](https://github.com/QwenLM/Qwen3-VL#using-hugging-face-transformers)
+uses 1,280 visual tokens as the upper bound in its example budget for a single image;
+the spatial compression factor is 32. Resizing happens before model requests, not in
+Falcon inputs, and normalized box coordinates still refer to the original frame.
+The model keeps eight keyframes and the latest image-bearing `view_frame` or
+`view_track` result but sees `[Earlier view image omitted.]` instead of older view
+images. Text, compact deltas and turn-budget messages stay in context.
+
+The current A10G endpoint advertises `--max-model-len 32768` and uses
+`--gpu-memory-utilization 0.9`. Its vLLM metrics show 3,718 GPU KV blocks of 16 tokens
+(59,488 slots). The deployed 4B revision has 36 layers, 8 KV heads and head dimension
+128, so BF16 K and V use 147,456 bytes per token. One 65,536-token sequence would need
+4,096 blocks (9.00 GiB), versus 8.17 GiB currently allocated. Model weights on disk
+are 8.27 GiB, so weights plus the proposed KV cache alone are about 17.27 GiB before
+runtime and vision overhead. The current allocation is 378 blocks short: do not
+change only `--max-model-len` on this configuration. If a longer context is still
+needed, propose a 48 GB L40S with `--max-model-len 65536` and unchanged
+`--gpu-memory-utilization 0.9`, and verify its profiled KV capacity after deployment.
+No endpoint configuration was changed.
+
 Costs include provider-reported teacher usage and estimated Falcon time at $0.80/hour
 for the run's wall time, plus A10G time at $1/hour for the 4B arms. They exclude startup
 and idle charges and are not invoice totals.
@@ -273,6 +330,14 @@ keeps that order but replaces OpenAI's `image_url`, which Halo refuses, with Hal
 `train_on_completions_only: true` and the Qwen assistant marker `"<|im_start|>assistant\n"`.
 Keep last-assistant-only training and packing off. Use only successful traces on the training split
 with cleared output rights; split at the source or scene level before sampling.
+
+Windowed sessions keep the original tool-result images in `session.jsonl` and record
+the placeholder and omitted tool-call IDs per model turn in `annotationViewContext`.
+Use `alive_labeler.export halo <session.jsonl> --turn N` to replay the context and
+response for assistant turn N with that turn's image omissions. Do not use these rows
+with an all-assistant loss: it would supervise earlier responses with the wrong image
+history. Halo's current VLM SFT path does not support last-assistant-only loss; the
+replay rows are not ready for that trainer without a loss-mask change.
 
 The White Circle row matches Halo's `ScoringSample` prompt, completion, tools and final answer.
 It is text-only and does not send anything to the API. Use it to score tool use and consistency
