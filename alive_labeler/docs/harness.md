@@ -123,6 +123,32 @@ relative to `$HOME/halo-meva-pilot/keyframes/`. Traces and frames are not in Git
 | G339, keyframe 0 | All seven teacher detections targeted keyframe 0. The teacher spent the last two turns viewing tracks and never submitted. | `live-meva-serial-teacher/2018-03-07.17-35-06.17-40-06.school.G339/strict/session.jsonl` | `2018-03-07.17-35-06.17-40-06.school.G339/1380-15-8/000000.jpg` |
 | G420, keyframe 0 | The teacher submitted one person box; the sampled clip contains no annotated person boxes, so the prediction is unmatched by MEVA. | `live-meva-serial-teacher/2018-03-07.17-05-01.17-10-01.school.G420/strict/session.jsonl` | `2018-03-07.17-05-01.17-10-01.school.G420/0-15-8/000000.jpg` |
 
+### Guided and loose pilot
+
+The two teacher modes and the Falcon + ByteTrack rerun used the same five pilot clips.
+The teacher used strict distillable routing on all ten sessions, with no fallback.
+
+| Arm | Submitted | MEVA recall | Strict mAP@0.5 | Stationary-ignore mAP@0.5 | Precision at 50% recall | IDF1 | Event F1 | Calls / clip | Tokens / clip | Estimated USD / clip |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Teacher guided | 1/5 | 0.00% | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 7.6 | 155,177.4 | $0.06710 |
+| Teacher loose | 3/5 | 0.93% | 0.03% | 0.03% | Not reached | 1.67% | 0.00% | 8.0 | 158,987.6 | $0.07978 |
+| Falcon + ByteTrack | — | 31.63% | 4.09% | 13.82% | Not reached | 21.16% | 0.00% | 27.0 | 14,665.4 | $0.00250 |
+
+Loose submitted two more clips than guided and eliminated the two cap exits. Two clips
+still ended without submitting before the cap in each mode. Loose sent 51 Falcon queries
+across the five clips, compared with 42 in guided; model-facing calls include rejected
+calls and may send multiple detector queries. Loose concentrated detections on one
+frame in two clips. The [failure catalogue](failure-modes.md#guided-and-loose-teacher-runs)
+has trace examples. The recall difference is small, and the five clips do not establish
+that loose is generally better.
+
+The first 4B and 8B attempts (five clips per mode) failed before the first model response.
+The endpoints returned HTTP 503 on the follow-up health checks. Empty results from
+these attempts are not model-quality scores.
+
+Costs include provider-reported teacher usage and estimated active Falcon time at
+$0.80/hour for the run's wall time. They exclude startup and idle charges.
+
 ## Classes and labels
 
 `--mode custom` is the default. It uses the manifest's definitions unless `--classes` points to

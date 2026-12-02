@@ -11,7 +11,9 @@ by White Circle. Bounding-box accuracy is evaluated separately from tool use.
 | Stay within the turn's tool-call budget. | Count results refused by the original one-call guard or by the guided/loose cap. Also report the raw call count per assistant message when auditing cap behavior. |
 | Supply a valid frame or track selector. | Count results with conflicting selectors, an out-of-range frame, or a nonexistent or empty track. Check track IDs against the prior draft snapshot. |
 | Edit only existing observations. | Count `unknown observation` results; check referenced IDs against the prior draft snapshot. |
+| Use only declared tools. | Count tool-not-found results and verify the name against the session's tool list. |
 | Submit before the turn cap. | Count sessions that reached the configured number of assistant turns and had no successful `submit` result. Separate request errors and early exits. |
+| Submit before ending a successful session. | Count sessions ending below the cap with no successful `submit` and no request error. |
 | Spread detection across relevant keyframes. | Flag a clip when at least two successful frame/query pairs ran and at least 80% targeted one frame. Review visible coverage before treating the flag as a failure. |
 | Avoid repeating an unchanged query on the same frame. | Count successful detections after the first with exactly the same frame, class and prompt text in the same session. Reusing a prompt across different frames is not a repeat. |
 | Describe the frames before using tools. | In the new modes, count first-turn tool calls rejected by the host and flag a first assistant message with no nonblank text. Manually check that the description supports the queries. |
@@ -35,3 +37,23 @@ Trace paths below are relative to `alive_labeler/traces/` and are not in Git.
 
 Falcon + ByteTrack does not have an assistant session. Its raw detections are in each clip's
 `detections.json`; prompts reused on different frames are deliberate.
+
+## Guided and loose teacher runs
+
+Both modes used the same five clips and strict distillable routing. The coverage and repeat
+checks count individual successful Falcon queries within each batch.
+
+| Run | Bad JSON | Bad arguments | Call-limit rejections | Invalid selectors | Unknown observations | Unknown tool | Cap without submit | Early exit without submit | One-frame concentration | Repeated query | First-turn tools / missing initial text |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `meva-v3-teacher-guided` | 0 | 0 | 0 | 0 | 0 | 1 | 2/5 | 2/5 | 0/5 | 2 | 0 / 0 |
+| `meva-v3-teacher-loose` | 0 | 3 | 0 | 0 | 0 | 1 | 0/5 | 2/5 | 2/5 | 3 | 0 / 0 |
+
+- Guided cap, repeated query and undeclared `accept` tool: `meva-v3-teacher-guided/2018-03-07.17-35-06.17-40-06.school.G339/strict/session.jsonl`.
+- Guided early exit: `meva-v3-teacher-guided/2018-03-07.16-55-06.17-00-06.school.G336/strict/session.jsonl`.
+- Loose summary-length error and concentrated detection: `meva-v3-teacher-loose/2018-03-07.16-55-00.17-00-00.school.G421/strict/session.jsonl`.
+- Loose summary-length error, concentrated detection and a repeated query: `meva-v3-teacher-loose/2018-03-07.17-35-06.17-40-06.school.G339/strict/session.jsonl`.
+- Loose early exit and undeclared `link` tool: `meva-v3-teacher-loose/2018-03-07.16-55-06.17-00-06.school.G336/strict/session.jsonl`.
+
+The first 4B and 8B guided and loose attempts had five request errors each before any
+model output. They do not count as missing descriptions or model behavior failures. One example:
+`meva-v3-qwen8b-guided/2018-03-07.16-55-06.17-00-06.school.G336/session.jsonl`.
