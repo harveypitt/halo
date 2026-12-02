@@ -204,10 +204,9 @@ The measured loss is 37 matches out of 215 labels: 25 from reduced manual frame 
 on G421, and 12 from G329 failing to submit. G329's standalone writes succeeded but used
 separate turns; validation consumed the last turn. G421 changed behavior at turn 5, before
 calling either finalization tool. G336 and G339 already contributed zero with the smaller
-cap, and the teacher's length stops reported only one output token. The traces therefore
-do not support a simple cap or tool-implementation failure. The changed behavior and
-timing are observable; how much comes from the cap, finalization interface or natural
-variation requires repeats. The legacy prompt and tool schemas match the archived
+cap. Their one-token length stops are explained by the [Pi context clamp](#model-context-limits),
+which affected both configurations. That clamp does not explain the loss of manual coverage on
+G421 or the validation failure on G329. The legacy prompt and tool schemas match the archived
 4,096-token arm.
 
 For isolation, set `ALIVE_LABELER_HARNESS=procedure`,
@@ -312,8 +311,9 @@ the next step. Gemini requires reasoning, so both arms use `low` effort and do n
 apply distillation routing. The traces are comparison only and not training-eligible.
 
 G336, G339 and G421 ended at provider-reported `length` in both repeats, with one
-reported output token on each of those turns and 29,549–39,490 input tokens. That
-does not establish why generation ended. G329 submitted nine tracks and two events
+reported output token on each of those turns and 29,549–39,490 input tokens. The
+[Pi context clamp](#model-context-limits) set each request's output cap to one.
+G329 submitted nine tracks and two events
 in repeat 1. In repeat 2, its submit failed because an event actor had no observation
 on an evidence frame; the model stopped without a corrected submission.
 
@@ -335,6 +335,60 @@ extra detections unknown. Stationary-ignore applies only to linked tracks. Use t
 Scored traces are in `alive_labeler/traces/meva-gemini-neon-procedure-edit8k-cont-r{1,2}/`
 and `alive_labeler/traces/meva-gemini-neon-native-frame-8k/`. The procedure example
 is `~/halo-trace-share/gemini-neon-procedure.html`.
+
+### Model context limits
+
+Pi's OpenAI adapter calls `clampMaxTokensToContext` in `pi-ai/dist/api/simple-options.js`
+before building the request. It estimates input tokens from prior response usage and
+new messages, reserves at least 4,096 tokens, and floors the remaining output cap
+at one. The adapter puts that cap in `max_tokens` or `max_completion_tokens`. With the
+old 32,768-token registration this could happen even below 32K reported input.
+
+Replaying 15 archived one-token `length` turns through the same adapter to a local
+HTTP receiver reproduced `max_completion_tokens: 1` in all 15. For example:
+
+| Archived turn | Provider-reported input | Request with old 32,768 context | Request with served context |
+| --- | ---: | ---: | ---: |
+| Strict teacher 8K + edit, repeat 1, G339 T6 | 28,684 | 1 | 8,192 |
+| Gemini 8K + edit, repeat 1, G336 T4 | 39,490 | 1 | 8,192 |
+| Qwen 4B 8K, G336 T7 | 31,459 | 1 | 1 |
+
+The harness uses OpenRouter's full advertised `context_length`: 262,144 for
+`qwen/qwen3.5-397b-a17b` and 1,048,576 for `google/gemini-4-neon`. The 8,192
+output cap is separate. A vLLM model uses the live `max_model_len` from
+`/v1/models`. The 4B endpoint last advertised 32,768 and returned HTTP 503 on
+this round's checks, so it was not rerun. `--context-window` is available for
+other compatible servers that do not report a limit.
+
+`annotationModelRequests` records the final output cap for each turn and whether
+the request was blocked, without logging the body or credentials. Pi stops before
+sending a request with fewer than 1,024 output tokens and Python reports the turn,
+cap and context size. The Qwen image-budget and latest-view options still matter
+for its smaller served context.
+
+Both models reran the five clips twice with legacy `edit`, an 8,192-token output
+cap and the same 12-turn limit. The teacher used strict routing without fallback.
+Gemini used low reasoning effort and remains comparison only. All 117 completion
+requests recorded `max_completion_tokens: 8192`; 28 responses reported more than
+32,768 input tokens. No turn stopped at `length`.
+
+| Full-context procedure arm | Submitted out of 5 | MEVA recall | Strict mAP@0.5 | Stationary-ignore mAP@0.5 | Precision at 50% recall | IDF1 | Event F1 | Calls / clip | Tokens / clip | USD / clip |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| Strict teacher, repeat 1 | 2 | 11.63% | 1.14% | 1.14% | Not reached | 8.83% | 0.00% | 3.2 | 108,202.6 | $0.05395 |
+| Strict teacher, repeat 2 | 1 | 11.63% | 1.14% | 1.14% | Not reached | 8.83% | 0.00% | 3.2 | 75,732.4 | $0.03304 |
+| Gemini, repeat 1 | 5 | 37.21% | 5.36% | 19.56% | Not reached | 22.15% | 38.78% | 7.2 | 189,062.0 | $0.18410 |
+| Gemini, repeat 2 | 5 | 37.21% | 5.36% | 19.56% | Not reached | 21.84% | 34.04% | 7.0 | 187,169.4 | $0.18060 |
+
+Gemini submitted all ten clips, up from three with the 32K registration. Its peak
+reported input was 49,035 tokens. The teacher matched the same 25 MEVA boxes in
+each repeat, all on G336. Four teacher sessions stopped after returning text
+instead of a tool call, two reported model-request errors, and one exhausted the
+turn limit. The clamp fix did not address those failures.
+
+Teacher costs include estimated Falcon time. Gemini cost **$1.82350** across both
+runs from OpenRouter usage, excluding Falcon compute. These runs are in
+`alive_labeler/traces/meva-context-limit-teacher-edit8k-r{1,2}/` and
+`alive_labeler/traces/meva-context-limit-gemini-edit8k-r{1,2}/`.
 
 ## Classes and labels
 
