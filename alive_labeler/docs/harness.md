@@ -227,12 +227,21 @@ Create the hand-labeling package from cached Falcon detections:
 ```bash
 python -m alive_labeler.coco_export --data "$HOME/halo-meva-pilot/clips.json" \
   --detections alive_labeler/traces/live-meva-serial-falcon \
+  --teacher alive_labeler/traces/live-meva-serial-teacher \
   --output "$HOME/halo-meva-pilot/falcon-prelabels.coco.zip"
 ```
 
-The package contains flat JPEG filenames, `_annotations.coco.json` and CC BY 4.0 attribution.
-The dashboard gallery importer accepts individual images with COCO metadata for tags only; it
-does not import bounding boxes. The pre-labels are available to a COCO-compatible annotation tool.
+The package contains flat JPEG filenames, `_annotations.coco.json` for Falcon boxes,
+`clip-analysis.json` for clip-level labels, and CC BY 4.0 attribution. The sidecar ties clip
+keyframes to their COCO image IDs and preserves MEVA events, source windows, evidence frames
+and MEVA actor tracks separately from Falcon boxes. The optional teacher run supplies all of
+`scene_analysis` from its submission or latest available draft, marked with its provenance.
+When neither is available the scene stays blank.
+
+The dashboard gallery uploader reads COCO image tags only; it does not import boxes,
+scene analysis or events. The machine ingestion route for Alive events already persists
+detector cycles and clip-level analysis metadata; raw-media ingestion ignores both.
+The [hand-label set proposal](hand-label-set.md) describes a minimal dashboard import and editor change.
 
 The Pi eval reports calls and
 model tokens from the session; detector tokens are separate from model inference. For events, score

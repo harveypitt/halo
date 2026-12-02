@@ -126,9 +126,23 @@ def test_metrics_include_duplicate_and_absent_class_false_positives():
 def test_coco_export_preserves_images_and_scales_falcon_prelabels(tmp_path):
     image_path = tmp_path / "frame.png"
     Image.new("RGB", (20, 40)).save(image_path)
+    event = {"type": "person_rides_bicycle", "actor_track_ids": ["actor"], "evidence_frames": [0]}
+    actor = track("actor", 0)
     manifest = tmp_path / "clips.json"
     manifest.write_text(
-        json.dumps({"classes": {"person": "human"}, "clips": [{"id": "clip", "frames": [{"file": "frame.png"}]}]})
+        json.dumps(
+            {
+                "classes": {"person": "human"},
+                "clips": [
+                    {
+                        "id": "clip",
+                        "frames": [{"file": "frame.png", "time_s": 1.0, "source_frame": 30}],
+                        "events": [event],
+                        "tracks": [actor],
+                    }
+                ],
+            }
+        )
     )
     clip = tmp_path / "clip"
     clip.mkdir()
@@ -141,8 +155,35 @@ def test_coco_export_preserves_images_and_scales_falcon_prelabels(tmp_path):
         assert archive.read("clip-000.png") == image_path.read_bytes()
         assert b"CC BY 4.0" in archive.read("ATTRIBUTION.txt")
         labels = json.loads(archive.read("_annotations.coco.json"))
+        analysis = json.loads(archive.read("clip-analysis.json"))["clips"][0]
     assert labels["images"][0]["file_name"] == "clip-000.png"
     assert labels["annotations"][0]["bbox"] == [5, 10, 10, 20]
+    assert analysis["scene_analysis"] is None
+    assert analysis["frames"] == [{"coco_image_id": 1, "time_s": 1.0, "source_frame": 30}]
+    assert analysis["events"] == [event]
+    assert analysis["meva_actor_tracks"] == [actor]
+
+    scene = {"title": "Rider on path", "level": 1}
+    teacher = tmp_path / "teacher"
+    strict = teacher / "clip" / "strict"
+    snapshots = strict / "snapshots"
+    snapshots.mkdir(parents=True)
+    (strict / "session.jsonl").write_text('{"type":"session"}\n{"type":"message","id":"abc"}\n')
+    (snapshots / "abc.json").write_text(json.dumps({"scene_analysis": scene}))
+    draft_output = tmp_path / "teacher-draft.zip"
+    assert export_coco(manifest, tmp_path, draft_output, teacher=teacher) == (1, 1)
+    with ZipFile(draft_output) as archive:
+        analysis = json.loads(archive.read("clip-analysis.json"))["clips"][0]
+    assert analysis["scene_analysis_source"] == "teacher_draft"
+    assert analysis["scene_analysis"] == scene
+
+    (strict.parent / "labels.json").write_text(json.dumps({"scene_analysis": {**scene, "level": 2}}))
+    submitted_output = tmp_path / "teacher-submission.zip"
+    assert export_coco(manifest, tmp_path, submitted_output, teacher=teacher) == (1, 1)
+    with ZipFile(submitted_output) as archive:
+        analysis = json.loads(archive.read("clip-analysis.json"))["clips"][0]
+    assert analysis["scene_analysis_source"] == "teacher_submission"
+    assert analysis["scene_analysis"]["level"] == 2
 
 
 def test_stationary_ignore_preserves_matches_and_recall():
