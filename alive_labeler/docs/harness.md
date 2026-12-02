@@ -123,19 +123,22 @@ relative to `$HOME/halo-meva-pilot/keyframes/`. Traces and frames are not in Git
 | G339, keyframe 0 | All seven teacher detections targeted keyframe 0. The teacher spent the last two turns viewing tracks and never submitted. | `live-meva-serial-teacher/2018-03-07.17-35-06.17-40-06.school.G339/strict/session.jsonl` | `2018-03-07.17-35-06.17-40-06.school.G339/1380-15-8/000000.jpg` |
 | G420, keyframe 0 | The teacher submitted one person box; the sampled clip contains no annotated person boxes, so the prediction is unmatched by MEVA. | `live-meva-serial-teacher/2018-03-07.17-05-01.17-10-01.school.G420/strict/session.jsonl` | `2018-03-07.17-05-01.17-10-01.school.G420/0-15-8/000000.jpg` |
 
-### Guided and loose pilot
+### Guided, loose and procedure pilot
 
 The teacher and 4B modes and the Falcon + ByteTrack rerun used the same five pilot clips.
-The teacher used strict distillable routing on all ten sessions, with no fallback.
+All teacher sessions used strict distillable routing without fallback.
 
 | Arm | Submitted | MEVA recall | Strict mAP@0.5 | Stationary-ignore mAP@0.5 | Precision at 50% recall | IDF1 | Event F1 | Calls / clip | Tokens / clip | Estimated USD / clip |
 | --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
 | Teacher guided | 1/5 | 0.00% | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 7.6 | 155,177.4 | $0.06710 |
 | Teacher loose | 3/5 | 0.93% | 0.03% | 0.03% | Not reached | 1.67% | 0.00% | 8.0 | 158,987.6 | $0.07978 |
+| Teacher procedure | 3/5 | 19.07% | 2.43% | 2.43% | Not reached | 9.06% | 0.00% | 6.6 | 151,579.0 | $0.07029 |
 | Qwen3-VL-4B guided | 0/5 | 0.00% | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 1.8 | 91,981.2 | $0.07218 |
 | Qwen3-VL-4B loose | 1/5 | 0.00% | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 4.2 | 113,296.8 | $0.02869 |
+| Qwen3-VL-4B procedure | 0/5 | 0.00% | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 5.2 | 170,861.2 | $0.03061 |
 | Qwen3-VL-8B guided | Unscored | — | — | — | — | — | — | — | — | — |
 | Qwen3-VL-8B loose | Unscored | — | — | — | — | — | — | — | — | — |
+| Qwen3-VL-8B procedure | 1/5 | 0.00% | 0.00% | 0.00% | Not reached | 0.00% | 0.00% | 7.6 | 103,509.8 | $0.07614 |
 | Falcon + ByteTrack | — | 31.63% | 4.09% | 13.82% | Not reached | 21.16% | 0.00% | 27.0 | 14,665.4 | $0.00250 |
 
 Loose submitted two more clips than guided and eliminated the two cap exits. Two clips
@@ -151,7 +154,18 @@ The endpoints returned HTTP 503 on the follow-up health checks. Empty results fr
 these attempts are not model-quality scores. The 4B table rows are the retries after
 health recovered. Guided ran two successful Falcon queries but never submitted.
 Loose submitted once, with no tracks, and ran no successful detector queries.
-The 8B retry was blocked by HTTP 503 at preflight.
+The 8B guided and loose retry was blocked by HTTP 503 at preflight.
+
+Procedure raised teacher recall from 0.93% in loose mode to 19.07% at the same submission
+rate. The teacher used the full 24-query batch on three clips, but two of those sessions
+ended with a length stop and no submission. It skipped detection and manually added boxes
+on G421. Falcon + ByteTrack still led on recall and IDF1. See the
+[procedure trace failures](failure-modes.md#procedure-runs).
+The 4B procedure run invoked Falcon on all five clips, compared with one in guided and none in
+loose, but never submitted valid labels. Two sessions ended on a length stop, two on a model
+request error, and one at the harness turn cap.
+8B completed the full batch on three clips and submitted G420 with no tracks or events.
+Both base models tried to call `set_scene` as a tool instead of using it as an `edit` operation.
 
 Costs include provider-reported teacher usage and estimated Falcon time at $0.80/hour
 for the run's wall time, plus A10G time at $1/hour for the 4B arms. They exclude startup
@@ -272,19 +286,24 @@ with a predicted box of the same class in the same frame, using zero when there 
 candidate. This metric measures both coverage and localization. In both native arms every
 prediction is a singleton, so stationary-ignore cannot improve their score.
 
-On the five pilot clips, 4B native frame mode returned 117 valid boxes. The 2048-token
-output limit cut off 17 of 40 responses; the scorer counted those frames as empty because
-their JSON did not parse. These scores measure usable output under that limit.
+On the five pilot clips, native frame mode returned 117 valid boxes from 4B and 98 from 8B.
+The 2048-token output limit cut off 17 of 40 responses for 4B and 20 of 40 for 8B. The scorer
+counted those frames as empty because their JSON did not parse. These scores measure usable
+output under that limit.
 
-| 4B no-tools prompt | MEVA recall | Strict mAP@0.5 | Stationary-ignore mAP@0.5 | Mean best IoU |
+| No-tools model and prompt | MEVA recall | Strict mAP@0.5 | Stationary-ignore mAP@0.5 | Mean best IoU |
 |---|---:|---:|---:|---:|
-| Original normalized 0–1, clip request | 2.33% | 0.19% | 0.84% | 0.02583 |
-| Native 0–1000, per-frame requests | 24.65% | 4.02% | 4.02% | 0.21013 |
+| 4B original normalized 0–1, clip request | 2.33% | 0.19% | 0.84% | 0.02583 |
+| 4B native 0–1000, per-frame requests | 24.65% | 4.02% | 4.02% | 0.21013 |
+| 8B native 0–1000, per-frame requests | 11.16% | 0.98% | 0.98% | 0.12289 |
 
-The native frame run used 126,098 tokens in 860 seconds. The comparison changes both the
-prompt and image batching, so it does not isolate the effect of the coordinate format.
+Native frame runs used 126,098 tokens in 860 seconds on 4B and 131,597 tokens in 1122 seconds
+on 8B. The comparison to the original 4B run changes both the prompt and image batching,
+so it does not isolate the effect of the coordinate format. The native comparison does not
+show a benefit from moving to 8B under the same output limit.
 Native clip mode timed out on both sizes; only 4B saved a completed clip response (G336).
-JSON responses and metrics are in `alive_labeler/traces/qwen4b-native-frame/` and
+JSON responses and metrics are in `alive_labeler/traces/qwen4b-native-frame/`,
+`alive_labeler/traces/qwen8b-native-frame/`, and
 `alive_labeler/traces/qwen-raw-five-clip/`.
 
 In the separate Pi tool loop, the initial draft is empty and the first model turn describes

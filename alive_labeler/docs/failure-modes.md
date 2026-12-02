@@ -64,3 +64,41 @@ The coverage and repeat checks count individual successful Falcon queries within
 The first 4B and 8B guided and loose attempts had five request errors each before any
 model output. They do not count as missing descriptions or model behavior failures. One example:
 `meva-v3-qwen8b-guided/2018-03-07.16-55-06.17-00-06.school.G336/session.jsonl`.
+
+## Procedure runs
+
+Check whether the first successful detection batch has every class/keyframe pair with its
+generic prompt. Compare its arguments against the session's class catalog and prompt mapping.
+Track length stops separately from the harness turn cap by checking the final assistant
+`stopReason` and counting assistant turns.
+
+The teacher used the complete 24-query batch on three of five clips. It skipped detection
+on G421 and sent an empty batch followed by a single query on G420. It submitted both.
+It made five invalid track lookups on G329 but submitted on turn 12. No session exhausted the
+turn cap without submitting. Two sessions stopped early with `stopReason: length`.
+
+- Length stops: `meva-procedure-teacher-ready/2018-03-07.16-55-06.17-00-06.school.G336/strict/session.jsonl`
+  after `track` and `meva-procedure-teacher-ready/2018-03-07.17-35-06.17-40-06.school.G339/strict/session.jsonl`
+  after `view_frame`.
+- Invalid track lookups: `meva-procedure-teacher-ready/2018-03-07.16-55-00.17-00-00.admin.G329/strict/session.jsonl`.
+- Empty detection batch: `meva-procedure-teacher-ready/2018-03-07.17-05-01.17-10-01.school.G420/strict/session.jsonl`.
+
+4B completed the 24-query first detection batch on two clips. On three clips it sent 21
+queries and omitted the eighth keyframe. No clip submitted. Two ended with a length stop,
+two with a model request error, and one reached the turn cap after four calls to the
+undeclared `set_scene` tool and three invalid `submit` calls. One edit used an unknown
+observation ID. There were no malformed JSON or call-limit errors.
+
+- A 21-query batch followed by a length stop: `meva-procedure-qwen4b/2018-03-07.16-55-00.17-00-00.school.G421/session.jsonl`.
+- A full batch after an invalid edit: `meva-procedure-qwen4b/2018-03-07.17-35-06.17-40-06.school.G339/session.jsonl`.
+- Cap, undeclared tool and bad submit arguments: `meva-procedure-qwen4b/2018-03-07.17-05-01.17-10-01.school.G420/session.jsonl`.
+
+8B completed the 24-query batch on three clips and skipped detection on two. It submitted
+G420 with no tracks or events. The four sessions that did not submit include two early text
+stops, one length stop and one model request error. No session hit the turn cap. Tool errors
+included seven calls to the undeclared `set_scene` tool, five invalid `submit` calls, and
+three invalid `edit` calls. There were no malformed JSON or call-limit errors.
+
+- Length stop, undeclared tool and bad submit arguments: `meva-procedure-qwen8b/2018-03-07.16-55-00.17-00-00.admin.G329/session.jsonl`.
+- Request error after a full batch: `meva-procedure-qwen8b/2018-03-07.17-35-06.17-40-06.school.G339/session.jsonl`.
+- Empty successful submission: `meva-procedure-qwen8b/2018-03-07.17-05-01.17-10-01.school.G420/session.jsonl`.
