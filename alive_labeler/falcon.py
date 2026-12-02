@@ -3,11 +3,13 @@ import io
 import json
 from collections import defaultdict
 from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.request import Request, urlopen
 
 from PIL import Image
 
-from alive_labeler.metrics import track_motion
+from alive_labeler.metrics import iou, track_motion
 
 PROMPTS = {"person": "person", "vehicle": "motor vehicle", "bike": "bicycle, kick scooter or skateboard"}
 
@@ -24,8 +26,8 @@ class FalconRequestError(RuntimeError):
 
 
 def falcon_detector(endpoint, *, api_key=None, image_size=None, max_tokens=None):
-    def detect(image, prompt):
-        if image_size is None:
+    def detect(image, prompt, *, native_resolution=False):
+        if image_size is None or native_resolution:
             image_bytes = image.read_bytes()
         else:
             with Image.open(image) as picture:
@@ -64,8 +66,35 @@ def falcon_detector(endpoint, *, api_key=None, image_size=None, max_tokens=None)
     return detect
 
 
-def mock_detect(_image, _prompt):
+def mock_detect(_image, _prompt, *, native_resolution=False):
     return Detection([{"box": [0.1, 0.1, 0.3, 0.3], "score": 0.9}], 0, 0)
+
+
+def tiled_detect(image, prompt, detector):
+    proposals = []
+    with Image.open(image) as picture, TemporaryDirectory() as directory:
+        width, height = picture.size
+        tile_width = (width * 115 + 199) // 200
+        tile_height = (height * 115 + 199) // 200
+        tile_path = Path(directory) / image.with_suffix(".png").name
+        for top in dict.fromkeys((0, height - tile_height)):
+            for left in dict.fromkeys((0, width - tile_width)):
+                picture.crop((left, top, left + tile_width, top + tile_height)).convert("RGB").save(tile_path)
+                result = detector(tile_path, prompt, native_resolution=True)
+                for item in result.boxes:
+                    x1, y1, x2, y2 = item["box"]
+                    box = [
+                        (left + x1 * tile_width) / width,
+                        (top + y1 * tile_height) / height,
+                        (left + x2 * tile_width) / width,
+                        (top + y2 * tile_height) / height,
+                    ]
+                    proposals.append({**item, "box": box})
+    kept = []
+    for item in sorted(proposals, key=lambda item: -item.get("score", 1.0)):
+        if all(iou(item["box"], prior["box"]) < 0.5 for prior in kept):
+            kept.append(item)
+    return kept
 
 
 def byte_track(frames):

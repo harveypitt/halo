@@ -2,9 +2,9 @@ from collections import Counter, defaultdict
 from copy import deepcopy
 from math import isfinite
 
-from alive_labeler.falcon import byte_track
+from alive_labeler.falcon import byte_track, tiled_detect
 from alive_labeler.media import crop_strip, frame_overlay, image_block
-from alive_labeler.metrics import track_motion
+from alive_labeler.metrics import iou, track_motion
 from alive_labeler.taxonomy import ACTIVITIES
 
 TEXT = {"type": "string", "minLength": 1}
@@ -12,6 +12,8 @@ FRAME = {"type": "integer", "minimum": 0}
 NUMBER = {"type": "number", "minimum": 0}
 SCORE = {**NUMBER, "maximum": 1}
 BOX = {"type": "array", "items": SCORE, "minItems": 4, "maxItems": 4}
+NATIVE_BOX = {**BOX, "items": {"type": "integer", "minimum": 0, "maximum": 1000}}
+NATIVE_BOX_FIELDS = {"qwen": "bbox_2d", "gemini": "box_2d"}
 
 
 def obj(properties, optional=()):
@@ -110,29 +112,31 @@ TOOLS = {
 }
 
 
-def tool_schemas(frame_count, class_count, *, procedure=False):
+def tool_schemas(frame_count, class_count, *, procedure=False, native_box_format=None):
     if not procedure:
         return TOOLS
     requests = TOOLS["detect"]["properties"]["requests"]
     ops = TOOLS["edit"]["properties"]["ops"]
     reject = {"op": {**TEXT, "enum": ["reject"]}}
+    detect = {"requests": {**requests, "maxItems": max(requests["maxItems"], frame_count * class_count)}}
+    edits = [*ops["items"]["anyOf"], obj({**reject, "ids": array(TEXT, 1)}), obj({**reject, "track": TEXT})]
+    if native_box_format:
+        detect["tile"] = {"type": "boolean"}
+        key = NATIVE_BOX_FIELDS[native_box_format]
+        edits.extend(
+            obj(
+                {
+                    "op": {**TEXT, "enum": [name]},
+                    **{field: EDIT_VALUES[field] for field in EDIT_FIELDS[name] if field != "box"},
+                    key: NATIVE_BOX,
+                }
+            )
+            for name in ("fix_box", "add")
+        )
     return {
         **TOOLS,
-        "detect": obj({"requests": {**requests, "maxItems": max(requests["maxItems"], frame_count * class_count)}}),
-        "edit": obj(
-            {
-                "ops": {
-                    **ops,
-                    "items": {
-                        "anyOf": [
-                            *ops["items"]["anyOf"],
-                            obj({**reject, "ids": array(TEXT, 1)}),
-                            obj({**reject, "track": TEXT}),
-                        ]
-                    },
-                }
-            }
-        ),
+        "detect": obj(detect, ("tile",)),
+        "edit": obj({"ops": {**ops, "items": {"anyOf": edits}}}),
     }
 
 
@@ -165,6 +169,9 @@ def check(value, schema):
             raise InvalidCall("invalid text")
         if "enum" in schema and value not in schema["enum"]:
             raise InvalidCall("unknown enum value")
+    elif kind == "boolean":
+        if type(value) is not bool:
+            raise InvalidCall("expected boolean")
     else:
         types = (int,) if kind == "integer" else (int, float)
         if (
@@ -179,6 +186,15 @@ def check_box(box):
     check(box, BOX)
     if box[0] >= box[2] or box[1] >= box[3]:
         raise InvalidCall("box has no area")
+
+
+def normalized_edit_box(op, native_box_format):
+    if "box" in op:
+        return op["box"]
+    box = op[NATIVE_BOX_FIELDS[native_box_format]]
+    if native_box_format == "gemini":
+        box = [box[1], box[0], box[3], box[2]]
+    return [value / 1000 for value in box]
 
 
 def validate_tracks(tracks, frame_count, classes):
@@ -246,7 +262,7 @@ class Draft:
             raise InvalidCall("unknown or empty accepted track")
         return items
 
-    def _edit(self, state, ops):
+    def _edit(self, state, ops, native_box_format):
         for op in ops:
             name = op["op"]
             if name == "set_scene":
@@ -254,7 +270,7 @@ class Draft:
             elif name == "set_events":
                 state["events"] = op["events"]
             elif name == "add":
-                self._new(state, op["frame"], op["class"], op["box"], "accepted")
+                self._new(state, op["frame"], op["class"], normalized_edit_box(op, native_box_format), "accepted")
             elif name == "merge":
                 left, right = self._members(state, op["track"]), self._members(state, op["into"])
                 if {item["class"] for item in left + right} != {right[0]["class"]} or (
@@ -289,8 +305,9 @@ class Draft:
                     self._class(op["class"])
                     item.update({"class": op["class"], "track": item["id"]})
                 else:
-                    check_box(op["box"])
-                    item["box"] = op["box"]
+                    box = normalized_edit_box(op, native_box_format)
+                    check_box(box)
+                    item["box"] = box
 
     def _track(self, state):
         by_class = defaultdict(lambda: [[] for _ in self.frames])
@@ -387,8 +404,17 @@ class Draft:
             },
         }
 
-    def call(self, name, args, *, procedure=False):
-        schemas = tool_schemas(len(self.frames), len(self.classes), procedure=procedure)
+    def _detect(self, image, prompt, *, native_resolution=False):
+        result = (
+            self.detector(image, prompt, native_resolution=True) if native_resolution else self.detector(image, prompt)
+        )
+        self.detections.append(result)
+        return result
+
+    def call(self, name, args, *, procedure=False, native_box_format=None):
+        schemas = tool_schemas(
+            len(self.frames), len(self.classes), procedure=procedure, native_box_format=native_box_format
+        )
         if self.submitted or name not in schemas:
             raise InvalidCall("task is finished or tool is unknown")
         check(args, schemas[name])
@@ -415,13 +441,22 @@ class Draft:
                 self._class(request["prompt"]["class"])
             for request in requests:
                 frame, prompt = request["frame"], request["prompt"]
-                result = self.detector(self._frame(frame), prompt["text"])
-                self.detections.append(result)
-                for item in result.boxes:
+                image, label = self._frame(frame), prompt["class"]
+                if args.get("tile"):
+                    boxes = tiled_detect(image, prompt["text"], self._detect)
+                    existing = [
+                        item["box"]
+                        for item in state["observations"].values()
+                        if item["frame"] == frame and item["class"] == label and item["status"] == "accepted"
+                    ]
+                    boxes = [item for item in boxes if all(iou(item["box"], box) < 0.5 for box in existing)]
+                else:
+                    boxes = self._detect(image, prompt["text"]).boxes
+                for item in boxes:
                     observation = self._new(
                         state,
                         frame,
-                        prompt["class"],
+                        label,
                         item["box"],
                         "accepted" if procedure else "pending",
                         item.get("score"),
@@ -433,7 +468,7 @@ class Draft:
             validate_tracks(self._tracks(state), len(self.frames), self.classes)
         else:
             ops = args["ops"] if name == "edit" else [{"op": name, **args}]
-            self._edit(state, ops)
+            self._edit(state, ops, native_box_format)
             validate_tracks(self._tracks(state), len(self.frames), self.classes)
         state["revision"] += 1
         result = self._delta(state) if procedure else {"draft": deepcopy(state)}

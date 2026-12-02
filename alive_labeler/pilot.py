@@ -10,7 +10,7 @@ from alive_labeler.draft import Draft
 from alive_labeler.eval import evaluate
 from alive_labeler.export import selected_trace, white_circle_row
 from alive_labeler.falcon import falcon_detector, run_falcon
-from alive_labeler.review import harness_mode, model_context_window, run_review
+from alive_labeler.review import OutputBudgetError, harness_mode, model_context_window, run_review
 
 QWEN = "Qwen/Qwen3-VL-4B-Instruct"
 TEACHER = "qwen/qwen3.5-397b-a17b"
@@ -65,25 +65,30 @@ def review_clip(
 ):
     detections = []
 
-    def record_detection(frame, prompt):
-        result = detect(frame, prompt)
+    def record_detection(frame, prompt, **options):
+        result = detect(frame, prompt, **options)
         detections.append(result)
         return result
 
     def review(directory, policy):
         draft = Draft(frames, times, classes, record_detection)
-        result = run_review(
-            draft,
-            directory,
-            url=url,
-            model=model,
-            mode="custom",
-            provider=policy,
-            send_reasoning_control=send_reasoning_control,
-            clip_id=clip_id,
-            comparison_only=comparison_only,
-            context_window=context_window,
-        )
+        error = None
+        try:
+            result = run_review(
+                draft,
+                directory,
+                url=url,
+                model=model,
+                mode="custom",
+                provider=policy,
+                send_reasoning_control=send_reasoning_control,
+                clip_id=clip_id,
+                comparison_only=comparison_only,
+                context_window=context_window,
+            )
+        except OutputBudgetError as exc:
+            result, error = None, str(exc)
+            print(f"{clip_id}: {error}", flush=True)  # noqa: T201
         trace = directory / "session.jsonl"
         messages = [e["message"] for e in selected_trace(trace) if e["type"] == "message"]
         if not comparison_only:
@@ -95,15 +100,15 @@ def review_clip(
                 directory / "trace-metadata.json",
                 {"training_eligible": policy.get("enforce_distillable_text", False), "provider_routing": policy},
             )
-        return result, messages
+        return result, messages, error
 
     directory = output / "strict" if provider else output
-    labels, messages = review(directory, provider)
+    labels, messages, error = review(directory, provider)
     training_eligible = False if comparison_only else (True if provider else None)
     if provider and labels is None and no_teacher_route(messages):
         training_eligible = False
         if allow_fallback:
-            labels, fallback_messages = review(
+            labels, fallback_messages, error = review(
                 output / "fallback",
                 {k: v for k, v in provider.items() if k not in {"require_parameters", "enforce_distillable_text"}},
             )
@@ -111,6 +116,8 @@ def review_clip(
     if labels is not None:
         write_json(output / "labels.json", labels)
     errors = [m.get("errorMessage") for m in messages if m["role"] == "assistant" and m.get("errorMessage")]
+    if error:
+        errors.append(error)
     prediction = {
         **(labels if labels is not None else {"tracks": [], "events": []}),
         **review_usage(messages, detections),

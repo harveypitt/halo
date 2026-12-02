@@ -13,6 +13,7 @@ from alive_labeler.draft import TOOLS, Draft, InvalidCall
 from alive_labeler.eval import reviewed_prediction
 from alive_labeler.export import halo_row, white_circle_row
 from alive_labeler.falcon import Detection, FalconRequestError
+from alive_labeler.pilot import review_clip
 from alive_labeler.review import QWEN_KEYFRAME_MAX_PIXELS, SYSTEM, run_review
 from alive_labeler.taxonomy import ACTIVITIES, class_catalog
 
@@ -285,6 +286,24 @@ def test_pi_rejects_a_one_token_request_before_sending(pi_installed, draft, mode
     assert header["annotationModelRequests"] == [{"turn": 1, "max_completion_tokens": 1, "blocked": True}]
 
 
+def test_pilot_marks_budget_blocked_clip_as_unsubmitted(pi_installed, draft, model_server, tmp_path, capsys):
+    url, requests, _ = model_server
+    prediction = review_clip(
+        draft.frames,
+        draft.times,
+        draft.classes,
+        draft.detector,
+        tmp_path / "blocked",
+        url=url,
+        model="mock",
+        context_window=4096,
+        clip_id="local-test",
+    )
+    assert not prediction["submitted"] and not requests
+    assert "minimum is 1024. Request not sent." in prediction["model_errors"][-1]
+    assert "local-test: mock turn 1" in capsys.readouterr().out
+
+
 def test_procedure_nudges_text_only_turns_within_the_turn_cap(
     pi_installed, draft, model_server, tmp_path, monkeypatch
 ):
@@ -323,6 +342,63 @@ def test_pi_aborts_after_first_failed_falcon_request(pi_installed, draft, model_
     with pytest.raises(FalconRequestError, match="pedestrian"):
         run_review(draft, tmp_path / "failed", url=url, model="mock", mode="custom")
     assert len(requests) == 2
+
+
+@pytest.mark.parametrize(
+    ("box_format", "field", "native_box"),
+    [("qwen", "bbox_2d", [100, 200, 400, 800]), ("gemini", "box_2d", [200, 100, 800, 400])],
+)
+def test_procedure_tiling_and_native_edits(
+    pi_installed, draft, model_server, tmp_path, monkeypatch, box_format, field, native_box
+):
+    url, requests, responses = model_server
+    monkeypatch.setenv("ALIVE_LABELER_HARNESS", "procedure")
+    monkeypatch.setenv("ALIVE_LABELER_PROCEDURE_NATIVE_BOX_FORMAT", box_format)
+    monkeypatch.setenv("ALIVE_LABELER_PROCEDURE_FINISH", "edit")
+    monkeypatch.setenv("ALIVE_LABELER_MAX_TURNS", "4")
+    Image.new("RGB", (100, 100)).save(draft.frames[0])
+    tiles = iter([(0, 0), (42, 0), (0, 42), (42, 42)])
+    corners = []
+
+    def detect(path, prompt, *, native_resolution=False):
+        assert prompt == "pedestrian" and native_resolution
+        with Image.open(path) as tile:
+            assert tile.size == (58, 58)
+        left, top = next(tiles)
+        corners.append((left, top))
+        box = [(47 - left) / 58, (47 - top) / 58, (53 - left) / 58, (53 - top) / 58]
+        return Detection([{"box": box, "score": 0.6 + left / 1000}])
+
+    draft.detector = detect
+    responses.extend(
+        [
+            "A person is visible.",
+            ("detect", {**DETECT, "tile": True}),
+            (
+                "edit",
+                {
+                    "ops": [
+                        {"op": "fix_box", "id": "1", field: native_box},
+                        {"op": "add", "frame": 1, "class": "person", field: native_box},
+                        {"op": "set_scene", "scene_analysis": SCENE},
+                    ]
+                },
+            ),
+            ("submit", {}),
+        ]
+    )
+    output = tmp_path / "tiled"
+    labels = run_review(draft, output, url=url, model="mock", mode="custom")
+    assert corners == [(0, 0), (42, 0), (0, 42), (42, 42)]
+    assert len(draft.detections) == 4
+    assert [item["boxes"][0]["box"] for item in labels["tracks"]] == [BOX, BOX]
+    assert labels["tracks"][0]["boxes"][0]["score"] == pytest.approx(0.642)
+    assert field in requests[0]["messages"][0]["content"]
+    messages = [json.loads(line).get("message", {}) for line in (output / "session.jsonl").read_text().splitlines()]
+    delta = json.loads(
+        next(message for message in messages if message.get("toolName") == "detect")["content"][0]["text"]
+    )
+    assert [item["box"] for item in delta["observations"]] == [[0.47, 0.47, 0.53, 0.53]]
 
 
 @pytest.mark.parametrize(("mode", "limit"), [("guided", 8), ("loose", 16)])

@@ -7,7 +7,7 @@ from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from alive_labeler.draft import Draft, InvalidCall, tool_schemas
+from alive_labeler.draft import NATIVE_BOX_FIELDS, Draft, InvalidCall, tool_schemas
 from alive_labeler.falcon import FalconRequestError, falcon_detector, mock_detect
 from alive_labeler.media import keyframe_image
 from alive_labeler.procedure import procedure_prompt, scene_context
@@ -43,6 +43,10 @@ DESCRIPTIONS = {
     "submit": "Validate and submit the current draft and end the review.",
 }
 QWEN_KEYFRAME_MAX_PIXELS = 1280 * 32 * 32
+
+
+class OutputBudgetError(RuntimeError):
+    pass
 
 
 def harness_mode():
@@ -89,6 +93,9 @@ def run_review(
     if finish not in ("standalone", "edit"):
         raise ValueError("ALIVE_LABELER_PROCEDURE_FINISH must be standalone or edit")
     qwen_context = procedure and os.environ.get("ALIVE_LABELER_PROCEDURE_QWEN_CONTEXT") == "1"
+    native_box_format = os.environ.get("ALIVE_LABELER_PROCEDURE_NATIVE_BOX_FORMAT") if procedure else None
+    if native_box_format is not None and native_box_format not in NATIVE_BOX_FIELDS:
+        raise ValueError("ALIVE_LABELER_PROCEDURE_NATIVE_BOX_FORMAT must be qwen or gemini")
     if max_tokens is None:
         max_tokens = int(os.environ.get("ALIVE_LABELER_PROCEDURE_MAX_TOKENS", "8192")) if procedure else 4096
     if max_tokens < 1024:
@@ -97,7 +104,9 @@ def run_review(
         context_window = model_context_window(url, model)
     if type(context_window) is not int or not 1024 <= context_window <= 2**53 - 1:
         raise ValueError("context_window must be a safe integer of at least 1024")
-    schemas = tool_schemas(len(draft.frames), len(draft.classes), procedure=procedure)
+    schemas = tool_schemas(
+        len(draft.frames), len(draft.classes), procedure=procedure, native_box_format=native_box_format
+    )
     if finish == "edit":
         schemas = {name: schema for name, schema in schemas.items() if name not in ("set_scene", "set_events")}
     descriptions = DESCRIPTIONS
@@ -107,6 +116,8 @@ def run_review(
             **DESCRIPTIONS,
             "detect": f"Add accepted Falcon boxes from up to {limit} frame and prompt pairs, evaluated in order.",
         }
+        if native_box_format:
+            descriptions["detect"] += " Set tile to true to search overlapping crops for small objects."
     turn_cap = int(os.environ.get("ALIVE_LABELER_MAX_TURNS", "12"))
     if not 1 <= turn_cap <= 2**53 - 1:
         raise ValueError("ALIVE_LABELER_MAX_TURNS must be a positive safe integer")
@@ -123,7 +134,9 @@ def run_review(
         "provider": provider,
         "sendReasoningControl": send_reasoning_control,
         "comparisonOnly": comparison_only,
-        "system": procedure_prompt(draft.classes, draft.times, clip_id, finish=finish)
+        "system": procedure_prompt(
+            draft.classes, draft.times, clip_id, finish=finish, native_box_format=native_box_format
+        )
         if procedure
         else (SYSTEM if harness == "guided" else LOOSE),
         "harness": harness,
@@ -168,7 +181,7 @@ def run_review(
                         raise RuntimeError("Pi annotation session failed")
                     return draft.output() if draft.submitted else None
                 if method == "output_budget_error":
-                    raise RuntimeError(
+                    raise OutputBudgetError(
                         f"{model} turn {message['turn']}: Pi left only {message['maxOutputTokens']} output tokens "
                         f"in a {context_window}-token context; minimum is 1024. Request not sent."
                     )
@@ -184,7 +197,9 @@ def run_review(
                     send({"ok": True})
                 elif method == "tool":
                     try:
-                        result = draft.call(message["name"], message["args"], procedure=procedure)
+                        result = draft.call(
+                            message["name"], message["args"], procedure=procedure, native_box_format=native_box_format
+                        )
                         if procedure and message["name"] == "track":
                             result["context"] = scene_context(clip_id, draft.times, draft.falcon_peak_counts())
                     except InvalidCall as error:
