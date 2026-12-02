@@ -3,6 +3,9 @@ import json
 import os
 import subprocess
 from pathlib import Path
+from urllib.error import URLError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
 
 from alive_labeler.draft import Draft, InvalidCall, tool_schemas
 from alive_labeler.falcon import FalconRequestError, falcon_detector, mock_detect
@@ -49,6 +52,23 @@ def harness_mode():
     return mode
 
 
+def model_context_window(url, model):
+    field = "context_length" if urlsplit(url).hostname == "openrouter.ai" else "max_model_len"
+    request = Request(
+        f"{url.rstrip('/')}/models",
+        headers={"Authorization": f"Bearer {os.environ['ALIVE_LABELER_API_KEY']}"},
+    )
+    try:
+        with urlopen(request, timeout=30) as response:
+            models = json.load(response)["data"]
+    except (URLError, ValueError, KeyError) as error:
+        raise RuntimeError(f"Could not read /models for {model}: {error}") from error
+    limit = next((entry.get(field) for entry in models if entry.get("id") == model), None)
+    if type(limit) is not int or not 1024 <= limit <= 2**53 - 1:
+        raise ValueError(f"Model {model} did not advertise a valid {field}; set --context-window explicitly")
+    return limit
+
+
 def run_review(
     draft,
     output,
@@ -57,7 +77,7 @@ def run_review(
     model,
     mode,
     max_tokens=None,
-    context_window=32768,
+    context_window=None,
     provider=None,
     clip_id=None,
     comparison_only=False,
@@ -70,8 +90,12 @@ def run_review(
     qwen_context = procedure and os.environ.get("ALIVE_LABELER_PROCEDURE_QWEN_CONTEXT") == "1"
     if max_tokens is None:
         max_tokens = int(os.environ.get("ALIVE_LABELER_PROCEDURE_MAX_TOKENS", "8192")) if procedure else 4096
-    if max_tokens < 1:
-        raise ValueError("max_tokens must be positive")
+    if max_tokens < 1024:
+        raise ValueError("max_tokens must be at least 1024")
+    if context_window is None:
+        context_window = model_context_window(url, model)
+    if type(context_window) is not int or not 1024 <= context_window <= 2**53 - 1:
+        raise ValueError("context_window must be a safe integer of at least 1024")
     schemas = tool_schemas(len(draft.frames), len(draft.classes), procedure=procedure)
     if finish == "edit":
         schemas = {name: schema for name, schema in schemas.items() if name not in ("set_scene", "set_events")}
@@ -141,6 +165,11 @@ def run_review(
                     if process.wait() != 0:
                         raise RuntimeError("Pi annotation session failed")
                     return draft.output() if draft.submitted else None
+                if method == "output_budget_error":
+                    raise RuntimeError(
+                        f"{model} turn {message['turn']}: Pi left only {message['maxOutputTokens']} output tokens "
+                        f"in a {context_window}-token context; minimum is 1024. Request not sent."
+                    )
                 if method == "capture":
                     states.append(json.dumps(draft.state, allow_nan=False) + "\n")
                     send({"ok": True})
@@ -177,6 +206,7 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--model-url", required=True, help="Existing OpenAI-compatible API base URL")
     parser.add_argument("--model", default="Qwen/Qwen3-VL-4B-Instruct")
+    parser.add_argument("--context-window", type=int, help="Context limit if /models does not advertise it")
     parser.add_argument("--mode", choices=("custom", "coco"), default="custom")
     parser.add_argument("--classes", type=Path, help="Custom class definitions as a JSON object")
     parser.add_argument("--falcon-url", help="Existing Falcon API; omit to use the mock detector")
@@ -203,7 +233,15 @@ def main():
         if args.falcon_url
         else mock_detect,
     )
-    labels = run_review(draft, args.output, url=args.model_url, model=args.model, mode=args.mode, clip_id=args.clip)
+    labels = run_review(
+        draft,
+        args.output,
+        url=args.model_url,
+        model=args.model,
+        mode=args.mode,
+        clip_id=args.clip,
+        context_window=args.context_window,
+    )
     if labels is None:
         parser.exit(1, "No valid submission; see the Pi trace and draft snapshots.\n")
     (args.output / "labels.json").write_text(json.dumps(labels, indent=2, allow_nan=False) + "\n")

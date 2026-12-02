@@ -142,6 +142,15 @@ def model_server():
         def log_message(self, *_args):
             pass
 
+        def do_GET(self):
+            if self.path != "/v1/models" or self.headers.get("Authorization") != "Bearer mock":
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"data":[{"id":"mock","max_model_len":32768}]}')
+
         def do_POST(self):
             if self.headers.get("Authorization") != "Bearer mock":
                 self.send_error(401)
@@ -256,8 +265,24 @@ def test_pi_session_images_tool_allowlist_and_exports(pi_installed, draft, model
 def test_pi_stops_at_host_turn_cap(pi_installed, draft, model_server, tmp_path, monkeypatch):
     url, requests, _ = model_server
     monkeypatch.setenv("ALIVE_LABELER_MAX_TURNS", "2")
-    assert run_review(draft, tmp_path / "capped", url=url, model="mock", mode="custom") is None
+    output = tmp_path / "capped"
+    assert run_review(draft, output, url=url, model="mock", mode="custom") is None
     assert len(requests) == 2
+    header = json.loads((output / "session.jsonl").read_text().splitlines()[0])
+    assert header["annotationContextWindow"] == 32768
+    for turn, (entry, request) in enumerate(zip(header["annotationModelRequests"], requests, strict=True), 1):
+        field = "max_tokens" if "max_tokens" in request else "max_completion_tokens"
+        assert entry == {"turn": turn, field: request[field], "blocked": False}
+
+
+def test_pi_rejects_a_one_token_request_before_sending(pi_installed, draft, model_server, tmp_path):
+    url, requests, _ = model_server
+    output = tmp_path / "blocked"
+    with pytest.raises(RuntimeError, match=r"only 1 output tokens.*minimum is 1024. Request not sent."):
+        run_review(draft, output, url=url, model="mock", mode="custom", context_window=4096)
+    assert requests == []
+    header = json.loads((output / "session.jsonl").read_text().splitlines()[0])
+    assert header["annotationModelRequests"] == [{"turn": 1, "max_completion_tokens": 1, "blocked": True}]
 
 
 def test_pi_aborts_after_first_failed_falcon_request(pi_installed, draft, model_server, tmp_path):

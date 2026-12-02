@@ -26,6 +26,8 @@ async function main() {
   let toolOrder = [];
   let omittedViewImageIds = [];
   const contextOmissions = [];
+  const modelRequests = [];
+  let outputBudgetError;
   const viewImagePlaceholder = "[Earlier view image omitted.]";
   const comparisonContinuation = "Continue with the next step of the procedure.";
   const cwd = process.cwd();
@@ -144,6 +146,19 @@ async function main() {
     if (config.comparisonOnly && request.messages.at(-1)?.role === "assistant") {
       request.messages = [...request.messages, { role: "user", content: comparisonContinuation }];
     }
+    const maxOutputTokens = request.max_tokens ?? request.max_completion_tokens ?? null;
+    const blocked = !Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1024;
+    const requestBudget = {
+      turn: turns,
+      ...(request.max_tokens === undefined ? {} : { max_tokens: request.max_tokens }),
+      ...(request.max_completion_tokens === undefined ? {} : { max_completion_tokens: request.max_completion_tokens }),
+      blocked,
+    };
+    modelRequests.push(requestBudget);
+    if (blocked) {
+      outputBudgetError = { turn: turns, maxOutputTokens };
+      throw new Error("Fewer than 1024 output tokens available; request not sent.");
+    }
     return request;
   };
   const stream = session.agent.streamFunction;
@@ -170,6 +185,8 @@ async function main() {
     entries[0].annotationTools = config.tools;
     entries[0].annotationHarness = config.harness;
     entries[0].annotationMaxTokens = config.maxTokens;
+    entries[0].annotationContextWindow = config.contextWindow;
+    entries[0].annotationModelRequests = modelRequests;
     if (config.comparisonOnly) {
       entries[0].annotationTracePurpose = "comparison_only";
       entries[0].annotationTrainingEligible = false;
@@ -184,6 +201,10 @@ async function main() {
     }
     writeFileSync(config.sessionFile, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
     session.dispose();
+  }
+  if (outputBudgetError) {
+    process.stdout.write(JSON.stringify({ method: "output_budget_error", ...outputBudgetError }) + "\n");
+    return;
   }
   process.stdout.write(JSON.stringify({ method: "done", turns }) + "\n");
 }

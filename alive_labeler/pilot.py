@@ -10,7 +10,7 @@ from alive_labeler.draft import Draft
 from alive_labeler.eval import evaluate
 from alive_labeler.export import selected_trace, white_circle_row
 from alive_labeler.falcon import falcon_detector, run_falcon
-from alive_labeler.review import harness_mode, run_review
+from alive_labeler.review import harness_mode, model_context_window, run_review
 
 QWEN = "Qwen/Qwen3-VL-4B-Instruct"
 TEACHER = "qwen/qwen3.5-397b-a17b"
@@ -60,6 +60,7 @@ def review_clip(
     clip_id=None,
     allow_fallback=True,
     comparison_only=False,
+    context_window=None,
 ):
     detections = []
 
@@ -79,6 +80,7 @@ def review_clip(
             provider=policy,
             clip_id=clip_id,
             comparison_only=comparison_only,
+            context_window=context_window,
         )
         trace = directory / "session.jsonl"
         messages = [e["message"] for e in selected_trace(trace) if e["type"] == "message"]
@@ -129,6 +131,7 @@ def run_pilot(
     qwen_rate=1.0,
     allow_fallback=True,
     router_budget=None,
+    context_window=None,
 ):
     data = json.loads(manifest.read_text())
     clips = data["clips"]
@@ -136,6 +139,10 @@ def run_pilot(
     router_model = {"teacher": TEACHER, "gemini": GEMINI}.get(arm)
     if router_model:
         os.environ["ALIVE_LABELER_API_KEY"] = os.environ["INTEL_OPENROUTER_API_KEY"]
+    if arm != "falcon":
+        url, model = (OPENROUTER, router_model) if router_model else (qwen_url, qwen_model)
+        if context_window is None:
+            context_window = model_context_window(url, model)
     check_router_budget([], len(clips), router_budget)
     classes = data["classes"]
 
@@ -157,7 +164,6 @@ def run_pilot(
             write_json(output / "detections.json", detection_log)
         else:
             times = [f["time_s"] for f in clip["frames"]]
-            url, model = (OPENROUTER, router_model) if router_model else (qwen_url, qwen_model)
             result = review_clip(
                 frames,
                 times,
@@ -170,6 +176,7 @@ def run_pilot(
                 clip_id=clip["id"],
                 allow_fallback=allow_fallback,
                 comparison_only=arm == "gemini",
+                context_window=context_window,
             )
         result["elapsed_s"] = monotonic() - start
         write_json(output / "prediction.json", result)
@@ -195,6 +202,7 @@ def run_pilot(
         arm=arm,
         model=qwen_model if arm == "qwen" else router_model,
         harness=harness_mode() if arm != "falcon" else None,
+        context_window=context_window,
         max_turns=int(os.environ.get("ALIVE_LABELER_MAX_TURNS", "12")) if arm != "falcon" else None,
         valid_submissions=sum(p["submitted"] for p in results.values()) if arm != "falcon" else None,
         wall_seconds=wall_s,
@@ -223,6 +231,7 @@ def main():
     parser.add_argument("--qwen-url")
     parser.add_argument("--qwen-model", default=QWEN)
     parser.add_argument("--qwen-rate", type=float, default=1.0, help="Qwen endpoint USD per hour")
+    parser.add_argument("--context-window", type=int, help="Context limit if /models does not advertise it")
     parser.add_argument("--strict-teacher", action="store_true", help="Do not fall back to non-distillable routing")
     parser.add_argument(
         "--router-budget", type=float, help="Stop when projected OpenRouter spend exceeds this USD amount"
@@ -245,6 +254,7 @@ def main():
         qwen_rate=args.qwen_rate,
         allow_fallback=not args.strict_teacher,
         router_budget=args.router_budget,
+        context_window=args.context_window,
     )
 
 
