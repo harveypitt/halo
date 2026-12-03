@@ -544,6 +544,17 @@ in the corresponding `-scored` directories. Replay strips an outer JSON
 fence without issuing another request. The 64 calls cost $0.80235, including
 Gemini's upstream BYOK charges; tiling added about $0.02 in modeled GPU time.
 
+To inspect the Gemini misses, run the gallery on the scored replay. The HTML
+shows crop examples and full-frame overlays; the adjacent JSON lists all
+unmatched annotations and their candidate boxes.
+
+```bash
+python -m alive_labeler.miss_gallery --data "$HOME/halo-meva-pilot/clips.json" \
+  --predictions alive_labeler/traces/meva-fixed-correction-gemini-replay/predictions.json \
+  --baseline alive_labeler/traces/live-meva-serial-falcon \
+  --output "$HOME/halo-trace-share/gemini-misses.html"
+```
+
 On submission, the host drops an event if its evidence falls outside its
 time span or an actor has no accepted track observation on an evidence
 frame. The tool result, trace snapshot, and labels record each dropped event

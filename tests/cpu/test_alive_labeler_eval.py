@@ -15,11 +15,28 @@ from alive_labeler.eval import evaluate
 from alive_labeler.falcon import Detection, FalconRequestError, falcon_detector, run_falcon
 from alive_labeler.metrics import score, score_events, track_motion
 from alive_labeler.meva import activity_anchor, extract_keyframes, load_events, load_tracks, video_dimensions
+from alive_labeler.miss_gallery import categorize
 from alive_labeler.pilot import no_teacher_route, review_usage
 from alive_labeler.raw_qwen import completion, decode_boxes, mean_best_iou, predict_clip
 
 BOX = [0.1, 0.1, 0.3, 0.3]
 OTHER = [0.5, 0.5, 0.8, 0.8]
+
+
+@pytest.mark.parametrize(
+    ("candidates", "expected"),
+    [
+        ([{"class": "person", "box": OTHER}], "No overlap"),
+        ([{"class": "person", "box": [0.2, 0.1, 0.4, 0.3]}], "Loose or partial"),
+        ([{"class": "bike", "box": BOX}], "Class mismatch"),
+        ([{"class": "person", "box": [0.1, 0.1, 0.8, 0.8]}], "Duplicate or merged"),
+        ([{"class": "person", "box": BOX}], "Duplicate or merged"),
+    ],
+)
+def test_miss_diagnostics(candidates, expected):
+    reason, _, nearest = categorize(BOX, "person", candidates, [{"box": BOX}, {"box": OTHER}])
+    assert reason == expected
+    assert nearest == candidates[0]
 
 
 def test_gemini_native_coordinates_reorder_to_xyxy():
