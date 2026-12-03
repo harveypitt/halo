@@ -58,7 +58,7 @@ async function main() {
       if (config.latestViewOnly) {
         pi.on("context", ({ messages }) => {
           const views = messages.filter((message) =>
-            message.role === "toolResult" && ["view_frame", "view_track"].includes(message.toolName) &&
+            message.role === "toolResult" && ["view_frame", "view_track", "zoom"].includes(message.toolName) &&
             message.content.some((part) => part.type === "image"));
           const ids = new Set(views.slice(0, -1).map((message) => message.toolCallId));
           omittedViewImageIds = [...ids];

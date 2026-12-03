@@ -37,6 +37,7 @@ DESCRIPTIONS = {
     "view_track": "Inspect a crop strip for one accepted track.",
     "edit": "Apply an atomic batch of draft edits. Use numbered observation IDs or existing track IDs.",
     "track": "Link existing accepted boxes with ByteTrack. Does not fill missing frames.",
+    "zoom": "Run Falcon on a native-resolution crop, add non-duplicate boxes and show the numbered crop.",
     "set_scene": "Replace the clip's scene analysis.",
     "set_events": "Replace the clip's MEVA events. Use an empty list when no event is visible.",
     "validate": "Check whether the current draft can be submitted and preview any events with inconsistent evidence.",

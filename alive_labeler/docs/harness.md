@@ -544,6 +544,40 @@ in the corresponding `-scored` directories. Replay strips an outer JSON
 fence without issuing another request. The 64 calls cost $0.80235, including
 Gemini's upstream BYOK charges; tiling added about $0.02 in modeled GPU time.
 
+#### Native-resolution Falcon and targeted zoom
+
+The pilot keyframes are 1920 × 1080 (G336 and G339) or 1920 × 1072 (G329,
+G421 and G420). Falcon-only pilot runs finish detection and ByteTrack before
+fixed-draft correction starts. In procedure mode the VLM sees the keyframes
+first, then calls `detect` to populate the draft.
+
+Use `--falcon-native` to keep Falcon's full-frame input at source resolution
+instead of the default 512 px long edge. The Falcon-only pilot sends one
+request at a time.
+
+```bash
+python -m alive_labeler.pilot --arm falcon --data "$HOME/halo-meva-pilot/clips.json" \
+  --falcon-url "$FALCON_URL" --falcon-native --output alive_labeler/traces/native-falcon
+python -m alive_labeler.correction --data "$HOME/halo-meva-pilot/clips.json" \
+  --baseline alive_labeler/traces/native-falcon --format gemini --router-budget 1.5 \
+  --zoom-falcon-url "$FALCON_URL" --output alive_labeler/traces/native-gemini-zoom
+```
+
+Omit `--zoom-falcon-url` for a single correction request per frame. Use
+`--format qwen` for strict Qwen3.8 27B. With zoom enabled, correction allows
+up to two crop requests before the final edit array. Procedure mode offers
+the same tool within its regular turn budget when
+`ALIVE_LABELER_PROCEDURE_NATIVE_BOX_FORMAT` is set to `qwen` or `gemini`.
+Zoom takes a frame and a
+full-frame region on the model's native 0–1000 grid. Falcon runs on the
+unscaled crop for each supplied class prompt, or for all configured classes
+if prompts are omitted. The host maps boxes back to the full frame, adds
+only proposals without a same-class accepted box at IoU ≥ 0.5, and returns
+the numbered crop. Existing IDs and tracks stay unchanged; the correction
+runner does not rerun ByteTrack on the edited draft.
+
+#### Inspect missed annotations
+
 To inspect the Gemini misses, run the gallery on the scored replay. The HTML
 shows crop examples and full-frame overlays; the adjacent JSON lists all
 unmatched annotations and their candidate boxes.

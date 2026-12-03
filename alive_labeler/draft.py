@@ -1,8 +1,12 @@
 from collections import Counter, defaultdict
 from copy import deepcopy
-from math import isfinite
+from math import ceil, floor, isfinite
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from alive_labeler.falcon import byte_track, tiled_detect
+from PIL import Image
+
+from alive_labeler.falcon import PROMPTS, byte_track, tiled_detect
 from alive_labeler.media import crop_strip, frame_overlay, image_block
 from alive_labeler.metrics import iou, track_motion
 from alive_labeler.taxonomy import ACTIVITIES
@@ -137,6 +141,20 @@ def tool_schemas(frame_count, class_count, *, procedure=False, native_box_format
         **TOOLS,
         "detect": obj(detect, ("tile",)),
         "edit": obj({"ops": {**ops, "items": {"anyOf": edits}}}),
+        **(
+            {
+                "zoom": obj(
+                    {
+                        "frame": FRAME,
+                        NATIVE_BOX_FIELDS[native_box_format]: NATIVE_BOX,
+                        "prompts": {**array(obj({"class": TEXT, "text": TEXT}), 1), "maxItems": class_count},
+                    },
+                    ("prompts",),
+                )
+            }
+            if native_box_format
+            else {}
+        ),
     }
 
 
@@ -420,6 +438,53 @@ class Draft:
         self.detections.append(result)
         return result
 
+    def _zoom(self, state, args, native_box_format):
+        frame = args["frame"]
+        image = self._frame(frame)
+        region = normalized_edit_box(args, native_box_format)
+        check_box(region)
+        prompts = args.get("prompts")
+        if prompts is None:
+            prompts = [{"class": label, "text": PROMPTS.get(label, text)} for label, text in self.classes.items()]
+        labels = [prompt["class"] for prompt in prompts]
+        if len(set(labels)) != len(labels):
+            raise InvalidCall("zoom takes at most one prompt per class")
+        for label in labels:
+            self._class(label)
+        with Image.open(image) as picture, TemporaryDirectory() as directory:
+            width, height = picture.size
+            x, y, r, b = region
+            left, top, right, bottom = floor(x * width), floor(y * height), ceil(r * width), ceil(b * height)
+            offset = [left / width, top / height] * 2
+            scale = [(right - left) / width, (bottom - top) / height] * 2
+            crop = Path(directory) / "zoom.png"
+            picture.crop((left, top, right, bottom)).convert("RGB").save(crop)
+            accepted = [
+                item
+                for item in state["observations"].values()
+                if item["frame"] == frame and item["status"] == "accepted"
+            ]
+            for prompt in prompts:
+                label = prompt["class"]
+                detections = self._detect(crop, prompt["text"], native_resolution=True)
+                for item in sorted(detections.boxes, key=lambda item: -item.get("score", 1.0)):
+                    box = [origin + size * v for origin, size, v in zip(offset, scale, item["box"], strict=True)]
+                    if any(prior["class"] == label and iou(prior["box"], box) >= 0.5 for prior in accepted):
+                        continue
+                    added = self._new(state, frame, label, box, "accepted", item.get("score"))
+                    added["source"] = "falcon"
+                    accepted.append(added)
+            drawn = []
+            for item in accepted:
+                box = [
+                    max(0.0, min(1.0, (v - origin) / size))
+                    for v, origin, size in zip(item["box"], offset, scale, strict=True)
+                ]
+                if box[0] < box[2] and box[1] < box[3]:
+                    drawn.append({**item, "box": box})
+            region = [left / width, top / height, right / width, bottom / height]
+            return {"image": image_block(self.overlay(crop, drawn)), "view": {"frame": frame, "region": region}}
+
     def call(self, name, args, *, procedure=False, native_box_format=None):
         schemas = tool_schemas(
             len(self.frames), len(self.classes), procedure=procedure, native_box_format=native_box_format
@@ -450,7 +515,10 @@ class Draft:
             return output
 
         state = deepcopy(self.state)
-        if name == "detect":
+        extra = {}
+        if name == "zoom":
+            extra = self._zoom(state, args, native_box_format)
+        elif name == "detect":
             requests = args["requests"]
             for request in requests:
                 self._frame(request["frame"])
@@ -489,4 +557,4 @@ class Draft:
         state["revision"] += 1
         result = self._delta(state) if procedure else {"draft": deepcopy(state)}
         self.state = state
-        return result
+        return {**result, **extra}

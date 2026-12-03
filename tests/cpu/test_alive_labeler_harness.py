@@ -9,7 +9,7 @@ from threading import Thread
 import pytest
 from PIL import Image
 
-from alive_labeler.correction import apply_ops, assess_fix, recall_by_height
+from alive_labeler.correction import apply_ops, assess_fix, frame_reply, recall_by_height
 from alive_labeler.draft import TOOLS, Draft, InvalidCall
 from alive_labeler.eval import reviewed_prediction
 from alive_labeler.export import halo_row, white_circle_row
@@ -106,6 +106,47 @@ def test_fixed_frame_corrections_are_native_and_atomic(draft):
     truth = [{"id": "gt", "class": "person", "boxes": [{"frame": 0, "box": corrected["1"]["box"]}]}]
     result = assess_fix(original, corrected["1"], truth)
     assert result == {"truth_id": "gt", "before_iou": pytest.approx(2 / 3), "after_iou": 1, "outcome": "improved"}
+
+
+@pytest.mark.parametrize(
+    ("box_format", "field", "coords"),
+    [("qwen", "bbox_2d", [250, 0, 750, 1000]), ("gemini", "box_2d", [0, 250, 1000, 750])],
+)
+def test_fixed_frame_zoom_returns_numbered_crop_and_preserves_existing_tracks(draft, box_format, field, coords):
+    draft.call("detect", DETECT, procedure=True)
+    original = dict(draft.state["observations"]["2"])
+    calls = []
+
+    def detect(path, prompt, *, native_resolution):
+        with Image.open(path) as image:
+            calls.append((image.size, prompt, native_resolution))
+        return Detection([{"box": [0.5, 0.2, 0.9, 0.8]}, {"box": [0.05, 0.3, 0.25, 0.7]}])
+
+    draft.detector = detect
+    request = {"op": "zoom", "frame": 0, field: coords, "prompts": [{"class": "person", "text": "pedestrian"}]}
+    ops = [
+        {"op": "fix_box", "id": "3", field: [300, 275, 700, 375] if box_format == "gemini" else [275, 300, 375, 700]}
+    ]
+    replies = iter([request, ops])
+
+    def complete(content):
+        reply = next(replies)
+        if reply == ops:
+            assert "full-frame normalized XYXY" in content[-2]["text"]
+            url = content[-1]["image_url"]["url"]
+            with Image.open(io.BytesIO(base64.b64decode(url.split(",")[1]))) as crop:
+                assert crop.size == (48, 96)
+            assert draft.state["observations"]["3"]["box"] == pytest.approx([0.275, 0.3, 0.375, 0.7])
+        return {"choices": [{"finish_reason": "stop", "message": {"content": json.dumps(reply)}}]}
+
+    responses, views = frame_reply(draft, 0, "Review this frame", box_format, complete, zoom=True)
+    assert len(responses) == 2
+    assert calls == [((48, 96), "pedestrian", True)]
+    assert views[0]["result"]["view"] == {"frame": 0, "region": [0.25, 0, 0.75, 1]}
+    assert [item["id"] for item in views[0]["result"]["observations"]] == ["3"]
+    assert draft.state["observations"]["2"] == original
+    apply_ops(draft, 0, ops, box_format)
+    assert draft.state["observations"]["3"]["box"] == [0.275, 0.3, 0.375, 0.7]
 
 
 def test_size_recall_counts_each_prediction_at_most_once():

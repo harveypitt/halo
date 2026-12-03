@@ -166,8 +166,16 @@ def run_pilot(
             detection_log = []
 
             def logged_detect(frame, prompt):
+                started = monotonic()
                 result = detect(frame, prompt)
-                detection_log.append({"frame": frames.index(frame), "prompt": prompt, "boxes": result.boxes})
+                detection_log.append(
+                    {
+                        "frame": frames.index(frame),
+                        "prompt": prompt,
+                        "boxes": result.boxes,
+                        "seconds": monotonic() - started,
+                    }
+                )
                 return result
 
             result = run_falcon(frames, classes, logged_detect)
@@ -240,6 +248,7 @@ def main():
     parser.add_argument("--data", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--falcon-url", required=True)
+    parser.add_argument("--falcon-native", action="store_true", help="Send full-resolution frames to Falcon")
     parser.add_argument("--qwen-url")
     parser.add_argument("--qwen-model", default=QWEN)
     parser.add_argument("--teacher-model", default=TEACHER, help="OpenRouter model for the teacher arm")
@@ -261,7 +270,10 @@ def main():
     if args.router_budget is not None and args.arm not in ("teacher", "gemini"):
         parser.error("--router-budget requires an OpenRouter arm")
     detect = falcon_detector(
-        args.falcon_url, api_key=os.environ["ALIVE_LABELER_FALCON_API_KEY"], image_size=512, max_tokens=128
+        args.falcon_url,
+        api_key=os.environ["ALIVE_LABELER_FALCON_API_KEY"],
+        image_size=None if args.falcon_native else 512,
+        max_tokens=128,
     )
     run_pilot(
         args.data,
