@@ -1,0 +1,14 @@
+{
+  "dataset": "MEVA KF1",
+  "annotation_revision": "421841a75577b697c314e952e585aecbb1b99e17",
+  "seed": 27,
+  "hand_label_clip_list": "docs/hand-label-set.md",
+  "splits": {
+    "train": [
+      "G299", "G300", "G328", "G329", "G336", "G339", "G341", "G419", "G420",
+      "G423", "G436", "G474", "G475", "G476", "G505", "G508", "G509", "G639"
+    ],
+    "validation": ["G340", "G421", "G479", "G638"],
+    "test": ["G301", "G326", "G330", "G331", "G424", "G506"]
+  }
+}

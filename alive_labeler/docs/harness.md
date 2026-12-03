@@ -1164,32 +1164,50 @@ and nine activity rows. Two add rows are in the under-40-pixel band and two
 in the 40–<100 px band. All sample clips are outside the held-out cameras.
 Strict verification across the run cost $0.04201. No model was trained.
 
-##### Proposed camera split
+##### MEVA KF1 camera split
 
-Exclude the five pilot cameras (G329, G336, G339, G420, G421) from all
-training. For additional unseen views, reserve G299 and G419 (school interiors),
-G474 (school exterior), G475 (bus exterior) and G476 (hospital exterior).
-Only the three exterior cameras are already absent from the staged list;
-exclude the staged clips from G299 and G419 as well. This leaves 115 of the
-original 150 clips on 18 cameras. Keep all 20 hand-label clips out of
-training, even for cameras that remain in training.
+Use [the camera split manifest](../meva_camera_split.json) for future SFT
+exports. It covers all 28 cameras in the pinned index of 769 annotated
+clips. First hold out 6 of 28 cameras for final test; then hold out 4 of
+the remaining 22 for validation and use 18 for training. The final test
+and training sets each cover all six site/view combinations. Only two
+admin cameras are annotated, so validation has no admin camera.
 
-Replace the 35 excluded clips with five admin interiors, four bus interiors,
-20 school interiors and six school exteriors from retained cameras. The
-annotated index has only five unused admin interiors on retained cameras,
-so four bus interiors fill that shortfall without changing the indoor/outdoor
-mix. This is a source-list proposal, not a generated dataset.
+| Site and view | Train cameras / clips | Validation cameras / clips | Final test cameras / clips |
+|---|---:|---:|---:|
+| Admin indoor | 1 / 25 | 0 / 0 | 1 / 23 |
+| Bus indoor | 1 / 16 | 0 / 0 | 1 / 16 |
+| Bus outdoor | 3 / 52 | 1 / 33 | 1 / 30 |
+| Hospital outdoor | 3 / 74 | 1 / 4 | 1 / 18 |
+| School indoor | 4 / 148 | 1 / 44 | 1 / 32 |
+| School outdoor | 6 / 171 | 1 / 38 | 1 / 45 |
+| **Total** | **18 / 486** | **4 / 119** | **6 / 164** |
 
-Treat the five pilot clips as unseen-camera development data: the detector
-cutoff and target rules were chosen using them. Report the hand-label
-benchmark separately on the 15 seen-camera clips and five unseen-camera clips
-(G299, G329, G339 and two G419 clips). The five annotated clips from G474,
-G475 and G476 can form a separate unseen-camera evaluation set. Camera
-holdout does not imply site holdout.
+The final test draws one camera from each site/view combination.
+Validation covers both views and as many sites and site/view combinations
+as possible while retaining at least one training camera in every
+combination. Within those constraints, each selection minimizes squared
+deviation from one fifth of its pool's indoor and outdoor clip counts.
+Ties use the order from shuffling sorted camera IDs with seed 27.
 
-#### Staged MEVA KF1 training-trace run
+Keep all 20 [hand-label clips](hand-label-set.md) out of training. Their
+cameras assign 13 clips to the training-camera bucket (evaluate these
+separately as seen-camera clips), one to validation and six to final test.
+Four pilot clips are eligible for training by camera; G421 is in validation.
+No pilot clip is in final test.
 
-The local source list is `$HOME/halo-meva-training-150/sources.txt`. It contains
+For the proposed 150-clip training sample, start with all 473 non-hand-label
+clips on training cameras. Draw 75 indoor and 75 outdoor clips, assigning
+site quotas proportional to the available clips in each view by largest
+remainder. Within each site/view group, shuffle clips per camera with seed
+27 and cycle through cameras to fill its quota. Neither validation nor
+final test supplies windows or rows to train on. No new clips or rows have
+been generated for this split.
+
+#### Historical staged MEVA KF1 training-trace run
+
+The old local source list is `$HOME/halo-meva-training-150/sources.txt`.
+Do not use it for the camera-disjoint SFT export. It contains
 150 unique clip IDs from the pinned KF1 index, excluding all five pilot and
 all 20 hand-label clips. A seeded sample across site and view groups gives 75
 interior and 75 exterior clips, 25 cameras, and seven collection dates. Site
