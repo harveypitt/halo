@@ -33,6 +33,7 @@ COCO_LABELS = {
 SIZES = ("overall", "<40", "40–<100", "≥100", "<10", "10–<20", "20–<40", "G336 small person")
 RT_CHECKPOINT = "PekingU/rtdetr_v2_r18vd"
 RT_REVISION = "5650961749fa93567c0d46fc7f43ea4f9e914107"
+GEMMA = "google/gemma-4-26b-a4b-it"
 
 
 def axis_tiles(length, grid):
@@ -131,6 +132,46 @@ def pad_for_stride(image):
     return padded
 
 
+def predict_gemma(endpoint, key, classes, image, frame):
+    buffer = io.BytesIO()
+    image.save(buffer, "JPEG", quality=95)
+    content = [
+        {"type": "text", "text": grounding_prompt(classes, 1, box_format="gemini")},
+        {
+            "type": "image_url",
+            "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()},
+        },
+    ]
+    usage = Counter()
+    calls = 0
+    for cap in (8192, 12288):
+        calls += 1
+        result = completion(
+            endpoint,
+            key,
+            GEMMA,
+            content,
+            max_tokens=cap,
+            provider={"only": ["Google"], "allow_fallbacks": False},
+            reasoning={"enabled": False},
+        )
+        reported = result["usage"]
+        usage.update(prompt_tokens=reported["prompt_tokens"], completion_tokens=reported["completion_tokens"])
+        reply = result["choices"][0]
+        if reply["finish_reason"] != "length":
+            break
+    try:
+        tracks, invalid, missing = decode_boxes(reply["message"]["content"], [frame], classes, box_format="gemini")
+    except ValueError:
+        tracks, invalid, missing = [], 0, [frame]
+    return tracks, {
+        "truncated": int(reply["finish_reason"] == "length"),
+        "invalid": int(bool(invalid or missing)),
+        "calls": calls,
+        "estimated_usd": (usage["prompt_tokens"] * 0.15 + usage["completion_tokens"] * 0.60) / 1_000_000,
+    }
+
+
 def yolo_detector(weights, default_size):
     import torch  # noqa: PLC0415
     from ultralytics import YOLO  # noqa: PLC0415
@@ -157,7 +198,7 @@ def yolo_detector(weights, default_size):
     return predict
 
 
-def rtdetr_detector(default_size):
+def rtdetr_detector(default_size, labels=None):
     import torch  # noqa: PLC0415
     from transformers import AutoImageProcessor, RTDetrV2ForObjectDetection  # noqa: PLC0415
 
@@ -165,6 +206,7 @@ def rtdetr_detector(default_size):
     torch.set_num_threads(4)
     processor = AutoImageProcessor.from_pretrained(RT_CHECKPOINT, revision=RT_REVISION, use_fast=False)
     model = RTDetrV2ForObjectDetection.from_pretrained(RT_CHECKPOINT, revision=RT_REVISION).to(device).eval()
+    labels = COCO_LABELS if labels is None else labels
 
     def predict(image, frame):
         padded = image if default_size else pad_for_stride(image)
@@ -178,7 +220,7 @@ def rtdetr_detector(default_size):
         for raw, confidence, index in zip(
             result["boxes"].tolist(), result["scores"].tolist(), result["labels"].tolist(), strict=True
         ):
-            label = COCO_LABELS.get(model.config.id2label[index])
+            label = labels.get(model.config.id2label[index])
             if label and (box := local_box(label, raw, image.size, frame, confidence)):
                 boxes.append(box)
         return boxes, {"calls": 1, "truncated": 0, "invalid": 0}
@@ -269,19 +311,25 @@ def summarize(clips, classes, records, model):
                 "boxes": sum(map(len, filtered.values())),
                 **stats,
             }
+            if model == "gemma":
+                report[f"{grid}:{cutoff}"]["estimated_usd"] = sum(
+                    row["estimated_usd"] for group in grid_rows.values() for row in group
+                )
     return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "model", choices=("falcon", "qwen4b", "yolo-native", "yolo-default", "rtdetr-native", "rtdetr-default")
+        "model",
+        choices=("falcon", "qwen4b", "gemma", "yolo-native", "yolo-default", "rtdetr-native", "rtdetr-default"),
     )
     parser.add_argument("--data", required=True, type=Path)
     parser.add_argument("--log", required=True, type=Path)
     parser.add_argument("--grids", type=int, nargs="+", choices=GRIDS, default=GRIDS)
     parser.add_argument("--seconds", type=float, default=6200)
     parser.add_argument("--weights", default="yolo11s.pt")
+    parser.add_argument("--router-budget", type=float, default=2)
     parser.add_argument("--score-only", action="store_true")
     args = parser.parse_args()
     data = json.loads(args.data.read_text())
@@ -293,30 +341,36 @@ def main():
 
 
 def collect(args, clips, classes):
-    if args.model in {"falcon", "qwen4b"}:
+    if args.model in {"falcon", "qwen4b", "gemma"}:
         endpoint, key = os.environ["SWEEP_ENDPOINT"], os.environ["SWEEP_API_KEY"]
         if args.model == "falcon":
 
             def predict(image, frame):
                 return predict_falcon(endpoint, key, image, frame)
-        else:
+        elif args.model == "qwen4b":
 
             def predict(image, frame):
                 return predict_qwen(endpoint, key, classes, image, frame)
+        else:
+
+            def predict(image, frame):
+                return predict_gemma(endpoint, key, classes, image, frame)
     elif args.model.startswith("yolo"):
         predict = yolo_detector(args.weights, args.model.endswith("default"))
     else:
         predict = rtdetr_detector(args.model.endswith("default"))
     cutoff = monotonic() + args.seconds
-    count = 4 if args.model == "qwen4b" else 1
+    count = 4 if args.model in {"qwen4b", "gemma"} else 1
+    spent = 0.0
     schedule = iter(jobs(clips, args.grids, args.model, args.data))
     with args.log.open("x") as log, ThreadPoolExecutor(max_workers=count) as pool:
-        while monotonic() < cutoff:
+        while monotonic() < cutoff and spent < args.router_budget:
             batch = [job for _ in range(count) if (job := next(schedule, None)) is not None]
             if not batch:
                 break
             for record in pool.map(lambda job: capture(predict, job), batch):
                 print(json.dumps(record), file=log, flush=True)
+                spent += record.get("estimated_usd", 0.0)
 
 
 if __name__ == "__main__":

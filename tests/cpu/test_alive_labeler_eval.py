@@ -22,7 +22,15 @@ from alive_labeler.pilot import no_teacher_route, review_usage
 from alive_labeler.raw_benchmark import collect, stitch, tiles
 from alive_labeler.raw_benchmark import run as run_raw_benchmark
 from alive_labeler.raw_qwen import completion, decode_boxes, mean_best_iou, predict_clip
-from alive_labeler.tile_sweep import local_box, pad_for_stride, predict_qwen, regions, size_groups, summarize
+from alive_labeler.tile_sweep import (
+    local_box,
+    pad_for_stride,
+    predict_gemma,
+    predict_qwen,
+    regions,
+    size_groups,
+    summarize,
+)
 
 BOX = [0.1, 0.1, 0.3, 0.3]
 OTHER = [0.5, 0.5, 0.8, 0.8]
@@ -194,6 +202,24 @@ def test_sweep_qwen_retries_at_larger_cap_and_maps_padded_boxes(monkeypatch):
     assert caps == [8192, 12288]
     assert boxes[0]["boxes"][0]["box"] == pytest.approx([0.4, 0.4, 0.8, 0.8])
     assert stats == {"calls": 2, "truncated": 0, "invalid": 0}
+
+
+def test_gemma_sweep_uses_y_first_boxes_and_accounts_for_tokens(monkeypatch):
+    def complete(url, key, model, content, **opts):
+        assert model == "google/gemma-4-26b-a4b-it"
+        assert "[ymin,xmin,ymax,xmax]" in content[0]["text"]
+        assert opts["provider"] == {"only": ["Google"], "allow_fallbacks": False}
+        return {
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 100},
+            "choices": [
+                {"finish_reason": "stop", "message": {"content": '[{"label":"person","box_2d":[100,200,300,400]}]'}}
+            ],
+        }
+
+    monkeypatch.setattr("alive_labeler.tile_sweep.completion", complete)
+    boxes, stats = predict_gemma("https://mock.invalid/v1", "test", {"person": "human"}, Image.new("RGB", (40, 20)), 0)
+    assert boxes[0]["boxes"][0]["box"] == [0.2, 0.1, 0.4, 0.3]
+    assert stats == {"calls": 1, "truncated": 0, "invalid": 0, "estimated_usd": 0.00021}
 
 
 @pytest.mark.parametrize(("mode", "size", "count"), [("frame", (1504, 832), 1), ("tile", (1104, 621), 4)])

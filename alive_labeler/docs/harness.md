@@ -809,6 +809,119 @@ python -m alive_labeler.tile_sweep yolo-native --data "$HOME/halo-meva-pilot/cli
   --log "$HOME/halo-sweep-yolo11s-native.jsonl" --weights "$HOME/halo-yolo11s.pt"
 ```
 
+#### RT-DETR and Falcon review
+
+`detect_coco` starts the draft with public RT-DETRv2-R18 (Apache-2.0)
+on 4 × 4 crops, resized to the model's default 640 × 640. It takes COCO
+names and all keyframe indices. The MEVA pilot maps those names to
+person, vehicle, and bike before confidence-ranked cross-tile NMS.
+The detector keeps scores down to 0.01. Boxes at or above 0.25 enter
+the overlay and tracking; lower-scoring candidates remain in the raw
+draft and only enter the submission if the reviewer accepts them.
+Tracking groups accepted boxes without discarding unlinked observations.
+
+The reviewer reads `coco_classes.json` or `draft_boxes.json` through
+`read_file`. These virtual JSON files are a fixed allowlist, not paths
+on the host. Draft reads take one frame or track and return up to 100
+rows with a continuation offset; set `candidates: true` for the
+low-confidence pool. Pi's built-in tools remain disabled.
+The reviewer uses `edit` to reject, fix, or add boxes, then calls
+`detect_falcon` only for a specific miss. For a focused native crop it
+passes the same 0–1000 coordinate order as its box edits. Crops larger
+than Falcon's 1536 px limit are rejected. The reviewer finishes with
+scene, events, and submission.
+
+The runner reports plain RT-DETR at both cutoffs, the tracked draft
+before review, the state before the first Falcon call (or the final
+review state if Falcon was not called), and the final box state.
+Non-submitted drafts are still scored and reported separately from
+submission success. Rejects are judged against one-to-one MEVA matches
+immediately before each edit. Fixes compare both boxes with the same
+annotation at IoU ≥ 0.5 either before or after. Reported mAP ranks
+RT-DETR boxes by confidence; manual and unscored Falcon additions get
+a fixed nominal score of 0.25. MEVA does not label every visible object,
+so unmatched predictions and rejects are not definitive errors or successes.
+
+```bash
+ALIVE_LABELER_PROCEDURE_QWEN_CONTEXT=1 ALIVE_LABELER_PROCEDURE_FINISH=edit \
+  ALIVE_LABELER_MAX_TURNS=14 python -m alive_labeler.detector_review \
+  --data "$HOME/halo-meva-pilot/clips.json" --output "$HOME/halo-two-detector-results" \
+  --falcon-url "$FALCON_URL" --qwen-url "$QWEN_URL" --router-budget 5
+```
+
+Use the same Falcon and Qwen endpoints as the earlier sweep. The command
+expects `HF_TOKEN_HALO` and `INTEL_OPENROUTER_API_KEY`; it does not manage
+endpoint lifecycle. Pause both endpoints when finished. Teacher calls are
+strict; Gemini is comparison-only.
+
+On the five-clip pilot, ByteTrack linked the starting boxes without
+changing detection recall. Review improved precision but did not
+recover the low-confidence baseline's recall.
+
+| Draft | MEVA /215 | <40 px /93 | 40–<100 px /16 | ≥100 px /106 | Boxes | Precision | mAP@0.5 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Plain RT-DETR, 0.01 | 179 | 62 | 16 | 101 | 33,330 | 0.54% | 16.05% |
+| Plain RT-DETR, 0.25 / tracked before review | 154 | 46 | 15 | 93 | 1,738 | 8.86% | 15.42% |
+| Strict Qwen3.8-27B after review | 154 | 46 | 15 | 93 | 1,601 | 9.62% | 15.79% |
+| Base Qwen3-VL-4B after review | 152 | 46 | 15 | 91 | 1,692 | 8.98% | 15.57% |
+| Gemini Neon after review | 147 | 43 | 14 | 90 | 1,035 | 14.20% | 16.00% |
+
+These are observation scores. The runner's IDF1 uses one ID per
+observation and does not measure track continuity. No model called
+Falcon, so the after-review and final box scores are identical and
+this run does not measure Falcon's value as a second pass.
+
+| Reviewer | Valid submissions /5 | Correct / wrong rejects | Improved / worsened / unmatched fixes | Mean eligible IoU |
+| --- | ---: | ---: | ---: | ---: |
+| Strict Qwen3.8-27B | 4 | 136 / 1 | 0 / 0 / 0 | — |
+| Base Qwen3-VL-4B | 0 | 44 / 2 | 0 / 0 / 0 | — |
+| Gemini Neon | 5 | 693 / 11 | 5 / 1 / 3 | 0.640 → 0.724 |
+
+The 4B scores are from unfinished drafts. Two requests hit the
+client-side output budget guard for the 32,768-token endpoint, and
+another reply ended at the endpoint's context limit. Both endpoints
+finished paused. Review cost $1.522 in reported router usage and an
+estimated $0.562 for the L4 and A10G, using 1,124 s of launcher wall
+time for each endpoint. The baseline box counts are from this run,
+not the earlier sweep, which used a slightly different input set of boxes.
+
+#### Gemma 4 26B-A4B grounder
+
+The raw arm uses `google/gemma-4-26b-a4b-it` through OpenRouter,
+pinned to Google without provider fallback. Strict routing returned
+HTTP 404 because no available endpoint allowed text distillation, so
+this is a comparison arm, not a teacher trace. The one-image test found
+the synthetic red square at IoU 0.980, using Gemma's y-first integer
+`box_2d` coordinates on a 0–1000 grid. No dedicated endpoint was needed.
+
+| Grid | MEVA /215 | <40 px /93 | 40–<100 px /16 | ≥100 px /106 | G336 small people /85 | Boxes | Invalid / calls |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 × 1 | 92 | 2 | 12 | 78 | 2 | 285 | 8 / 40 |
+| 4 × 4 | 104 | 7 | 15 | 82 | 7 | 597 | 446 / 640 |
+
+Neither grid produced a truncated response. In three sampled invalid
+4 × 4 cases, Gemma returned a prose no-detections message instead of
+the required JSON array. All invalid replies are counted, including
+such no-detections messages. Base Qwen3-VL-4B matched 103/215 at 1 × 1
+and 122/215 at 4 × 4, with 12 and 20 G336 small-person matches,
+respectively. Gemma's summed request time was 233 and 1,049 seconds
+with four overlapping requests. At Google catalog rates the run cost
+an estimated $0.069.
+
+```bash
+SWEEP_ENDPOINT=https://openrouter.ai/api/v1 SWEEP_API_KEY="$INTEL_OPENROUTER_API_KEY" \
+  python -m alive_labeler.tile_sweep gemma --data "$HOME/halo-meva-pilot/clips.json" \
+  --grids 1 4 --log "$HOME/halo-sweep-gemma26b.jsonl" --router-budget 2
+```
+
+Halo documents this exact 26B-A4B model for `ft-gemma` in its
+[Gemma 4 MoE cookbook](../../human-docs/cookbooks/halo-gemma4-moe-cookbook.md).
+The supplied EP8 SFT recipe trains on text, not video keyframes. Image
+SFT would need aligned conversations and images, the native multimodal
+processor and unpacked batches, plus a training smoke test. The
+checkpoint's trainability is separate from whether the hosted output
+can be distilled.
+
 #### Staged MEVA KF1 training-trace run
 
 The local source list is `$HOME/halo-meva-training-150/sources.txt`. It contains

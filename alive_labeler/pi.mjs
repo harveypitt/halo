@@ -58,7 +58,7 @@ async function main() {
       if (config.latestViewOnly) {
         pi.on("context", ({ messages }) => {
           const views = messages.filter((message) =>
-            message.role === "toolResult" && ["view_frame", "view_track", "zoom"].includes(message.toolName) &&
+            message.role === "toolResult" && ["view_frame", "view_track", "zoom", "detect_falcon"].includes(message.toolName) &&
             message.content.some((part) => part.type === "image"));
           const ids = new Set(views.slice(0, -1).map((message) => message.toolCallId));
           omittedViewImageIds = [...ids];
@@ -82,9 +82,10 @@ async function main() {
           if (guided && turns_remaining === 2) {
             budget.next = "Finish with one batched edit to resolve pending boxes and set scene_analysis, then submit.";
           } else if (procedure && turns_remaining <= 2) {
+            const finishSteps = config.startWithTools ? "steps 5 and 6" : "steps 6 and 7";
             budget.next = config.procedureFinish === "edit"
-              ? "Skip to steps 6 and 7: one edit with set_scene and set_events, then submit."
-              : "Skip to steps 6 and 7: call set_scene and set_events in the same turn, then submit with {}.";
+              ? `Skip to ${finishSteps}: one edit with set_scene and set_events, then submit.`
+              : `Skip to ${finishSteps}: call set_scene and set_events in the same turn, then submit with {}.`;
           }
           return { message: {
             ...event.message,
@@ -101,7 +102,7 @@ async function main() {
         }
       });
       pi.on("tool_call", (event) => {
-        if (turns === 1) {
+        if (turns === 1 && !config.startWithTools) {
           return { block: true, reason: "First describe what you see across the keyframes without tools." };
         }
         if (toolOrder.indexOf(event.toolCallId) >= toolLimit) {
@@ -141,7 +142,7 @@ async function main() {
       ...(config.provider && config.sendReasoningControl ? { reasoning: { enabled: false } } : {}),
       ...(config.comparisonOnly ? { reasoning: { effort: "low" } } : {}),
     };
-    if (turns === 1) {
+    if (turns === 1 && !config.startWithTools) {
       delete request.tools;
       delete request.tool_choice;
     }

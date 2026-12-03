@@ -1,3 +1,4 @@
+import json
 from collections import Counter, defaultdict
 from copy import deepcopy
 from math import ceil, floor, isfinite
@@ -9,7 +10,7 @@ from PIL import Image
 from alive_labeler.falcon import PROMPTS, byte_track, tiled_detect
 from alive_labeler.media import crop_strip, frame_overlay, image_block
 from alive_labeler.metrics import iou, track_motion
-from alive_labeler.taxonomy import ACTIVITIES
+from alive_labeler.taxonomy import ACTIVITIES, COCO_CATEGORIES
 
 TEXT = {"type": "string", "minLength": 1}
 FRAME = {"type": "integer", "minimum": 0}
@@ -18,6 +19,7 @@ SCORE = {**NUMBER, "maximum": 1}
 BOX = {"type": "array", "items": SCORE, "minItems": 4, "maxItems": 4}
 NATIVE_BOX = {**BOX, "items": {"type": "integer", "minimum": 0, "maximum": 1000}}
 NATIVE_BOX_FIELDS = {"qwen": "bbox_2d", "gemini": "box_2d"}
+COCO_NAMES = tuple(COCO_CATEGORIES.values())
 
 
 def obj(properties, optional=()):
@@ -116,7 +118,7 @@ TOOLS = {
 }
 
 
-def tool_schemas(frame_count, class_count, *, procedure=False, native_box_format=None):
+def tool_schemas(frame_count, class_count, *, procedure=False, native_box_format=None, two_detector=False):
     if not procedure:
         return TOOLS
     requests = TOOLS["detect"]["properties"]["requests"]
@@ -137,7 +139,7 @@ def tool_schemas(frame_count, class_count, *, procedure=False, native_box_format
             )
             for name in ("fix_box", "add")
         )
-    return {
+    schemas = {
         **TOOLS,
         "detect": obj(detect, ("tile",)),
         "edit": obj({"ops": {**ops, "items": {"anyOf": edits}}}),
@@ -156,6 +158,23 @@ def tool_schemas(frame_count, class_count, *, procedure=False, native_box_format
             else {}
         ),
     }
+    if two_detector:
+        schemas.pop("detect")
+        schemas.pop("zoom", None)
+        schemas["detect_coco"] = obj({"frames": array(FRAME, 1), "classes": array({**TEXT, "enum": COCO_NAMES}, 1)})
+        region = NATIVE_BOX_FIELDS[native_box_format]
+        schemas["detect_falcon"] = obj({"frame": FRAME, "prompt": TEXT, "class": TEXT, region: NATIVE_BOX}, (region,))
+        schemas["read_file"] = obj(
+            {
+                "path": {**TEXT, "enum": ["coco_classes.json", "draft_boxes.json"]},
+                "frame": FRAME,
+                "track": TEXT,
+                "offset": FRAME,
+                "candidates": {"type": "boolean"},
+            },
+            ("frame", "track", "offset", "candidates"),
+        )
+    return schemas
 
 
 class InvalidCall(ValueError):
@@ -232,7 +251,20 @@ def validate_tracks(tracks, frame_count, classes):
 
 
 class Draft:
-    def __init__(self, frames, times, classes, detector, tracker=byte_track, overlay=frame_overlay, crops=crop_strip):
+    def __init__(
+        self,
+        frames,
+        times,
+        classes,
+        detector,
+        tracker=byte_track,
+        overlay=frame_overlay,
+        crops=crop_strip,
+        *,
+        detect_coco=None,
+        coco_classes=None,
+        coco_accept=0.25,
+    ):
         if (
             not frames
             or len(frames) != len(times)
@@ -242,6 +274,9 @@ class Draft:
             raise ValueError("expected ordered keyframes with strictly increasing clip-relative timestamps")
         self.frames, self.times, self.classes = tuple(frames), tuple(times), dict(classes)
         self.detector, self.tracker, self.overlay, self.crops = detector, tracker, overlay, crops
+        self.detect_coco = detect_coco
+        self.coco_classes = dict(coco_classes or {name: name for name in COCO_NAMES if name in classes})
+        self.coco_accept = coco_accept
         self.state = {"schema_version": 1, "revision": 0, "observations": {}, "scene_analysis": None, "events": []}
         self.submitted = False
         self.detections = []
@@ -400,10 +435,13 @@ class Draft:
         return deepcopy(result)
 
     def falcon_peak_counts(self):
+        return self.detector_peak_counts({"falcon"})
+
+    def detector_peak_counts(self, sources=("rtdetr", "falcon")):
         by_frame = Counter(
             (item["class"], item["frame"])
             for item in self.state["observations"].values()
-            if item.get("source") == "falcon" and item["status"] == "accepted"
+            if item.get("source") in sources and item["status"] == "accepted"
         )
         return {
             "classes": {
@@ -431,6 +469,82 @@ class Draft:
             },
         }
 
+    def _read_file(self, args):
+        if args["path"] == "coco_classes.json":
+            if len(args) != 1:
+                raise InvalidCall("COCO descriptors take no filters")
+            return {
+                "text": json.dumps(
+                    {
+                        name: {"id": key, "draft_class": self.coco_classes.get(name)}
+                        for key, name in COCO_CATEGORIES.items()
+                    }
+                )
+            }
+        frame, track = args.get("frame"), args.get("track")
+        if (frame is None) == (track is None):
+            raise InvalidCall("read draft boxes for exactly one frame or track")
+        if frame is not None:
+            self._frame(frame)
+        candidates = args.get("candidates", False)
+        rows = [
+            item
+            for item in self.state["observations"].values()
+            if (item["frame"] == frame if frame is not None else item["track"] == track)
+            and (item["status"] == "candidate") == candidates
+        ]
+        start = args.get("offset", 0)
+        end = start + 100
+        return {"text": json.dumps(rows[start:end]), "next_offset": end if end < len(rows) else None}
+
+    def _detect_coco(self, state, args):
+        frames, names = args["frames"], args["classes"]
+        if len(set(frames)) != len(frames) or len(set(names)) != len(names):
+            raise InvalidCall("duplicate COCO frames or classes")
+        for frame in frames:
+            self._frame(frame)
+        if any(name not in self.coco_classes for name in names):
+            raise InvalidCall("COCO class is not enabled in this draft")
+        if "coco_frames" in state:
+            raise InvalidCall("initial COCO detection can only run once")
+        if set(frames) != set(range(len(self.frames))):
+            raise InvalidCall("initial COCO detection must cover every keyframe")
+        classes = {name: self.coco_classes[name] for name in names}
+        for frame in frames:
+            for row in self.detect_coco(self._frame(frame), frame, classes):
+                item = row["boxes"][0]
+                status = "accepted" if item["score"] >= self.coco_accept else "candidate"
+                observation = self._new(state, frame, row["class"], item["box"], status, item["score"])
+                observation["source"] = "rtdetr"
+        state["coco_frames"] = sorted(frames)
+
+    def _detect_falcon(self, state, args, native_box_format):
+        field = NATIVE_BOX_FIELDS[native_box_format]
+        if field in args:
+            return self._zoom(
+                state,
+                {
+                    "frame": args["frame"],
+                    field: args[field],
+                    "prompts": [{"class": args["class"], "text": args["prompt"]}],
+                },
+                native_box_format,
+            )
+        frame, label = args["frame"], args["class"]
+        image = self._frame(frame)
+        self._class(label)
+        accepted = [
+            item["box"]
+            for item in state["observations"].values()
+            if item["frame"] == frame and item["class"] == label and item["status"] == "accepted"
+        ]
+        for item in self._detect(image, args["prompt"]).boxes:
+            if all(iou(item["box"], prior) < 0.5 for prior in accepted):
+                observation = self._new(state, frame, label, item["box"], "accepted", item.get("score"))
+                observation["source"] = "falcon"
+                accepted.append(item["box"])
+        return {}
+
     def _detect(self, image, prompt, *, native_resolution=False):
         result = (
             self.detector(image, prompt, native_resolution=True) if native_resolution else self.detector(image, prompt)
@@ -455,6 +569,8 @@ class Draft:
             width, height = picture.size
             x, y, r, b = region
             left, top, right, bottom = floor(x * width), floor(y * height), ceil(r * width), ceil(b * height)
+            if self.detect_coco is not None and max(right - left, bottom - top) > 1536:
+                raise InvalidCall("Falcon's native crop must be at most 1536 pixels on either side")
             offset = [left / width, top / height] * 2
             scale = [(right - left) / width, (bottom - top) / height] * 2
             crop = Path(directory) / "zoom.png"
@@ -486,18 +602,31 @@ class Draft:
             return {"image": image_block(self.overlay(crop, drawn)), "view": {"frame": frame, "region": region}}
 
     def call(self, name, args, *, procedure=False, native_box_format=None):
+        two_detector = procedure and self.detect_coco is not None
         schemas = tool_schemas(
-            len(self.frames), len(self.classes), procedure=procedure, native_box_format=native_box_format
+            len(self.frames),
+            len(self.classes),
+            procedure=procedure,
+            native_box_format=native_box_format,
+            two_detector=two_detector,
         )
         if self.submitted or name not in schemas:
             raise InvalidCall("task is finished or tool is unknown")
         check(args, schemas[name])
+        if name == "read_file":
+            return self._read_file(args)
+        if two_detector and name not in ("detect_coco", "track") and not self.state.get("coco_tracked"):
+            raise InvalidCall("run detect_coco and track before reviewing")
         if name in ("view_frame", "view_track"):
             if name == "view_frame":
                 frame = args["frame"]
                 image = self.overlay(
                     self._frame(frame),
-                    [item for item in self.state["observations"].values() if item["frame"] == frame],
+                    [
+                        item
+                        for item in self.state["observations"].values()
+                        if item["frame"] == frame and item["status"] != "candidate"
+                    ],
                 )
             else:
                 image = self.crops(self.frames, self._members(self.state, args["track"]))
@@ -518,6 +647,10 @@ class Draft:
         extra = {}
         if name == "zoom":
             extra = self._zoom(state, args, native_box_format)
+        elif name == "detect_coco":
+            self._detect_coco(state, args)
+        elif name == "detect_falcon":
+            extra = self._detect_falcon(state, args, native_box_format)
         elif name == "detect":
             requests = args["requests"]
             for request in requests:
@@ -548,13 +681,21 @@ class Draft:
                     if procedure:
                         observation["source"] = "falcon"
         elif name == "track":
+            if two_detector and "coco_frames" not in state:
+                raise InvalidCall("run detect_coco before track")
             self._track(state)
+            if two_detector:
+                state["coco_tracked"] = True
             validate_tracks(self._tracks(state), len(self.frames), self.classes)
         else:
             ops = args["ops"] if name == "edit" else [{"op": name, **args}]
             self._edit(state, ops, native_box_format)
             validate_tracks(self._tracks(state), len(self.frames), self.classes)
         state["revision"] += 1
-        result = self._delta(state) if procedure else {"draft": deepcopy(state)}
+        if two_detector and name in ("detect_coco", "track"):
+            counts = dict(Counter(item["status"] for item in state["observations"].values()))
+            result = {"revision": state["revision"], "counts": {**counts, "tracks": len(self._tracks(state))}}
+        else:
+            result = self._delta(state) if procedure else {"draft": deepcopy(state)}
         self.state = state
         return {**result, **extra}

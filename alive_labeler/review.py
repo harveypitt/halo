@@ -33,6 +33,9 @@ Submit empty tracks/events when appropriate."""
 )
 DESCRIPTIONS = {
     "detect": "Propose pending boxes for a list of 1–16 frame and prompt pairs grounded in the initial description.",
+    "detect_coco": "Seed the draft from RT-DETR on upscaled 4×4 crops. Request COCO names on all keyframes.",
+    "detect_falcon": "Find a specific missed object on a frame, optionally in a native-resolution crop.",
+    "read_file": "Read the COCO descriptors or raw draft boxes for one frame or track from the read-only allowlist.",
     "view_frame": "Inspect a numbered overlay for one keyframe.",
     "view_track": "Inspect a crop strip for one accepted track.",
     "edit": "Apply an atomic batch of draft edits. Use numbered observation IDs or existing track IDs.",
@@ -87,14 +90,18 @@ def run_review(
     send_reasoning_control=True,
     clip_id=None,
     comparison_only=False,
+    on_tool=None,
 ):
-    harness = harness_mode()
+    two_detector = draft.detect_coco is not None
+    harness = "procedure" if two_detector else harness_mode()
     procedure = harness == "procedure"
     finish = os.environ.get("ALIVE_LABELER_PROCEDURE_FINISH", "standalone") if procedure else "standalone"
     if finish not in ("standalone", "edit"):
         raise ValueError("ALIVE_LABELER_PROCEDURE_FINISH must be standalone or edit")
     qwen_context = procedure and os.environ.get("ALIVE_LABELER_PROCEDURE_QWEN_CONTEXT") == "1"
     native_box_format = os.environ.get("ALIVE_LABELER_PROCEDURE_NATIVE_BOX_FORMAT") if procedure else None
+    if two_detector and native_box_format is None:
+        native_box_format = "gemini" if comparison_only else "qwen"
     if native_box_format is not None and native_box_format not in NATIVE_BOX_FIELDS:
         raise ValueError("ALIVE_LABELER_PROCEDURE_NATIVE_BOX_FORMAT must be qwen or gemini")
     if max_tokens is None:
@@ -106,12 +113,16 @@ def run_review(
     if type(context_window) is not int or not 1024 <= context_window <= 2**53 - 1:
         raise ValueError("context_window must be a safe integer of at least 1024")
     schemas = tool_schemas(
-        len(draft.frames), len(draft.classes), procedure=procedure, native_box_format=native_box_format
+        len(draft.frames),
+        len(draft.classes),
+        procedure=procedure,
+        native_box_format=native_box_format,
+        two_detector=two_detector,
     )
     if finish == "edit":
         schemas = {name: schema for name, schema in schemas.items() if name not in ("set_scene", "set_events")}
     descriptions = DESCRIPTIONS
-    if procedure:
+    if procedure and not two_detector:
         limit = schemas["detect"]["properties"]["requests"]["maxItems"]
         descriptions = {
             **DESCRIPTIONS,
@@ -136,11 +147,17 @@ def run_review(
         "sendReasoningControl": send_reasoning_control,
         "comparisonOnly": comparison_only,
         "system": procedure_prompt(
-            draft.classes, draft.times, clip_id, finish=finish, native_box_format=native_box_format
+            draft.classes,
+            draft.times,
+            clip_id,
+            finish=finish,
+            native_box_format=native_box_format,
+            coco_classes=draft.coco_classes if two_detector else None,
         )
         if procedure
         else (SYSTEM if harness == "guided" else LOOSE),
         "harness": harness,
+        "startWithTools": two_detector,
         "procedureFinish": finish,
         "keyframeMaxPixels": QWEN_KEYFRAME_MAX_PIXELS if qwen_context else None,
         "latestViewOnly": qwen_context,
@@ -198,11 +215,18 @@ def run_review(
                     send({"ok": True})
                 elif method == "tool":
                     try:
+                        before = draft.state
                         result = draft.call(
                             message["name"], message["args"], procedure=procedure, native_box_format=native_box_format
                         )
                         if procedure and message["name"] == "track":
-                            result["context"] = scene_context(clip_id, draft.times, draft.falcon_peak_counts())
+                            result["context"] = scene_context(
+                                clip_id,
+                                draft.times,
+                                draft.detector_peak_counts() if two_detector else draft.falcon_peak_counts(),
+                            )
+                        if on_tool:
+                            on_tool(message["name"], before, draft.state)
                     except InvalidCall as error:
                         send({"ok": False, "error": str(error)})
                     except FalconRequestError:

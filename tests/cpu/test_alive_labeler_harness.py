@@ -10,6 +10,7 @@ import pytest
 from PIL import Image
 
 from alive_labeler.correction import apply_ops, assess_fix, frame_reply, recall_by_height
+from alive_labeler.detector_review import edit_statistics
 from alive_labeler.draft import TOOLS, Draft, InvalidCall
 from alive_labeler.eval import reviewed_prediction
 from alive_labeler.export import halo_row, white_circle_row
@@ -36,6 +37,52 @@ SCENE = {
     "next_action": "none",
     "detector_notes": "Rejected a false positive",
 }
+
+
+def test_two_detector_workflow_keeps_candidates_private_until_read(tmp_path):
+    frame = tmp_path / "frame.png"
+    Image.new("RGB", (100, 100)).save(frame)
+    calls = []
+
+    def coco(path, index, classes):
+        assert (path, index, classes) == (frame, 0, {"person": "person"})
+        return [
+            {"class": "person", "boxes": [{"box": BOX, "score": 0.7}]},
+            {"class": "person", "boxes": [{"box": OTHER, "score": 0.05}]},
+        ]
+
+    def falcon(path, query, *, native_resolution=False):
+        with Image.open(path) as image:
+            calls.append((image.size, query, native_resolution))
+        return Detection([{"box": [0.2, 0.2, 0.8, 0.8]}], 2, 2)
+
+    draft = Draft([frame], [0], CLASSES, falcon, tracker=lambda _: {}, detect_coco=coco)
+
+    def call(name, args):
+        return draft.call(name, args, procedure=True, native_box_format="gemini")
+
+    with pytest.raises(InvalidCall, match="before track"):
+        call("track", {})
+    with pytest.raises(InvalidCall):
+        call("read_file", {"path": "../coco_classes.json"})
+    assert "person" in json.loads(call("read_file", {"path": "coco_classes.json"})["text"])
+    assert call("detect_coco", {"frames": [0], "classes": ["person"]})["counts"]["candidate"] == 1
+    call("track", {})
+    assert json.loads(call("read_file", {"path": "draft_boxes.json", "frame": 0})["text"])[0]["score"] == 0.7
+    candidate = json.loads(call("read_file", {"path": "draft_boxes.json", "frame": 0, "candidates": True})["text"])
+    assert candidate[0]["score"] == 0.05
+    assert len(draft._tracks(draft.state)) == 1
+    call("edit", {"ops": [{"op": "accept", "id": candidate[0]["id"]}]})
+    before = draft.state["observations"]
+    call(
+        "detect_falcon",
+        {"frame": 0, "class": "person", "prompt": "hardhat in distance", "box_2d": [0, 700, 500, 1000]},
+    )
+    assert calls == [((30, 50), "hardhat in distance", True)]
+    assert draft.state["observations"]["3"]["box"] == pytest.approx([0.76, 0.1, 0.94, 0.4])
+    call("edit", {"ops": [{"op": "reject", "ids": ["1", "2"]}]})
+    truth = [{"id": "gt", "class": "person", "boxes": [{"frame": 0, "box": BOX}]}]
+    assert edit_statistics(before, draft.state["observations"], truth) == ([], {"wrong": 1, "correct": 1})
 
 
 @pytest.fixture
@@ -382,6 +429,35 @@ def test_pi_stops_at_host_turn_cap(pi_installed, draft, model_server, tmp_path, 
     for turn, (entry, request) in enumerate(zip(header["annotationModelRequests"], requests, strict=True), 1):
         field = "max_tokens" if "max_tokens" in request else "max_completion_tokens"
         assert entry == {"turn": turn, field: request[field], "blocked": False}
+
+
+def test_two_detector_pi_exposes_only_scoped_tools_from_first_turn(pi_installed, draft, model_server, tmp_path):
+    url, requests, replies = model_server
+    draft.detect_coco = lambda *_: [{"class": "person", "boxes": [{"score": 0.6, "box": BOX}]}]
+    replies.extend(
+        [
+            ("detect_coco", {"frames": [0, 1], "classes": ["person"]}),
+            ("track", {}),
+            ("read_file", {"path": "draft_boxes.json", "frame": 0}),
+            ("set_scene", {"scene_analysis": SCENE}),
+            ("submit", {}),
+        ]
+    )
+    calls = []
+    result = run_review(
+        draft,
+        tmp_path / "two-detector",
+        url=url,
+        model="mock",
+        mode="custom",
+        on_tool=lambda name, *_: calls.append(name),
+    )
+    names = {tool["function"]["name"] for tool in requests[0]["tools"]}
+    assert {"detect_coco", "detect_falcon", "read_file", "edit"} <= names
+    assert not {"detect", "zoom", "read", "bash"} & names
+    assert calls == ["detect_coco", "track", "read_file", "set_scene", "submit"]
+    assert len(result["tracks"]) == 1
+    assert len(result["tracks"][0]["boxes"]) == 2
 
 
 def test_pi_rejects_a_one_token_request_before_sending(pi_installed, draft, model_server, tmp_path):
