@@ -17,10 +17,45 @@ from alive_labeler.metrics import score, score_events, track_motion
 from alive_labeler.meva import activity_anchor, extract_keyframes, load_events, load_tracks, video_dimensions
 from alive_labeler.miss_gallery import categorize
 from alive_labeler.pilot import no_teacher_route, review_usage
+from alive_labeler.raw_benchmark import collect, stitch, tiles
 from alive_labeler.raw_qwen import completion, decode_boxes, mean_best_iou, predict_clip
 
 BOX = [0.1, 0.1, 0.3, 0.3]
 OTHER = [0.5, 0.5, 0.8, 0.8]
+
+
+def test_raw_tiles_preserve_resolution_and_gemini_geometry(tmp_path):
+    path = tmp_path / "frame.jpg"
+    Image.new("RGB", (200, 100)).save(path)
+
+    def complete(content):
+        encoded = content[1]["image_url"]["url"].split(",", 1)[1]
+        with Image.open(io.BytesIO(base64.b64decode(encoded))) as crop:
+            assert crop.size == (115, 58)
+        return {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": '[{"label":"person","box_2d":[200,100,800,300]}]'},
+                }
+            ]
+        }
+
+    result, trace = collect(path, 1, {"person": "human"}, "gemini", "tile", complete)
+    assert len(trace) == len(result) == 4
+    assert tuple(trace[3]["region"]) == tiles(200, 100)[3]
+    assert result[-1]["boxes"][0] == {"frame": 1, "box": pytest.approx([0.4825, 0.536, 0.5975, 0.884])}
+
+
+def test_raw_stitch_suppresses_only_cross_tile_same_class_duplicates():
+    def box(label, x, right):
+        return {"class": label, "boxes": [{"box": [x, 0.2, right, 0.5], "frame": 0}]}
+
+    left = [box("person", 0.8, 1.0)]
+    right = [box("person", 0.06, 0.28), box("person", 0.08, 0.25), box("bike", 0.06, 0.28)]
+    result = stitch([((0, 0, 60, 100), left), ((40, 0, 100, 100), right)], 100, 100)
+    assert [row["class"] for row in result] == ["person", "person", "bike"]
+    assert result[0]["boxes"][0]["box"] == pytest.approx([0.448, 0.2, 0.55, 0.5])
 
 
 @pytest.mark.parametrize(

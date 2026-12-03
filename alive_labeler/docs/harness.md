@@ -778,6 +778,85 @@ Keep the five pilot clips identical across baselines: Falcon with fixed prompts 
 base Qwen3-VL-4B with Pi's tools, teacher with Pi's tools, and base Qwen boxing raw frames without
 tools. The review CLI handles the two tool-assisted baselines.
 
+### Raw full-frame and tiled grounding
+
+The raw benchmark uses the same five clips without Falcon or a tool loop.
+Gemini uses `box_2d` in YXYX order; Qwen and Opus use `bbox_2d` in XYXY
+order. All are integer 0–1000 coordinates relative to the input image.
+Each request streams up to 8,192 output tokens. The tiled arm takes four
+unscaled 2×2 crops with 15% overlap along each full-frame axis. It maps
+boxes back to the original frame and suppresses cross-tile same-class
+duplicates at IoU ≥ 0.5, favoring boxes farther from interior crop edges.
+ByteTrack runs separately on each arm's boxes, with uniform confidence.
+Stationary-ignore mAP can differ from strict mAP only after linking:
+singleton boxes are not classified as stationary.
+
+```bash
+python -m alive_labeler.raw_benchmark --data "$HOME/halo-meva-pilot/clips.json" \
+  --model qwen --mode tile --budget 0.65 --output alive_labeler/traces/raw-benchmark-qwen-tile
+```
+
+Use `INTEL_OPENROUTER_API_KEY` for live runs. The strict Qwen route does
+not fall back to a non-distillable provider. Gemini and Opus are comparison
+only. The runner saves each request, its latency and provider usage, and
+the raw and tracked boxes. It stops admitting new batches when reported
+spend projects over the arm budget.
+
+The archived Gemini full-frame run used the exact same grounding prompt
+on all 40 keyframes. Replaying it adds ByteTrack scores without another
+model call. Individual clip latencies were not saved in that run.
+Opus 5.5 advertises image support as `anthropic/claude-opus-5.5`, but the
+only route allowed by this account returned HTTP 404 from Google Vertex.
+Neither Opus arm produced a prediction.
+
+| Arm | Stage | MEVA recall | <40 px | 40–<100 px | ≥100 px | Boxes | mAP50 | Stationary-ignore mAP50 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Gemini full frame (archive) | Raw | 122/215 (56.74%) | 16/93 | 15/16 | 91/106 | 482 | 10.32% | 10.32% |
+| Gemini full frame (archive) | ByteTrack | 106/215 (49.30%) | 15/93 | 15/16 | 76/106 | 458 | 8.67% | 35.18% |
+| Gemini tiles | Raw | 130/215 (60.47%) | 23/93 | 14/16 | 93/106 | 619 | 7.84% | 7.84% |
+| Gemini tiles | ByteTrack | 110/215 (51.16%) | 18/93 | 14/16 | 78/106 | 567 | 6.57% | 27.14% |
+| Strict Qwen3.8 27B full frame | Raw | 62/215 (28.84%) | 17/93 | 9/16 | 36/106 | 606 | 1.90% | 1.90% |
+| Strict Qwen3.8 27B full frame | ByteTrack | 45/215 (20.93%) | 8/93 | 5/16 | 32/106 | 380 | 1.98% | 2.62% |
+| Strict Qwen3.8 27B tiles | Raw | 114/215 (53.02%) | 18/93 | 13/16 | 83/106 | 672 | 5.40% | 5.40% |
+| Strict Qwen3.8 27B tiles | ByteTrack | 100/215 (46.51%) | 13/93 | 11/16 | 76/106 | 586 | 5.04% | 9.95% |
+
+Tiling added eight raw matches for Gemini, seven of them under 40 px.
+For Qwen it added 52 raw matches, mostly at 100 px or taller. ByteTrack
+reduced recall for all four arms. Gemini's tiled run improved recall but
+lowered mAP50 and stationary-ignore mAP50 relative to full frame.
+
+Each entry below is **usage cost / wall seconds (sum of request seconds)**.
+Requests overlapped within each clip, so the sum can exceed wall time.
+An em dash means that the archived run did not record latency. G336's
+Gemini tile wall time comes from the first run's log because the resumed
+run reused that completed clip.
+
+| Clip | Gemini full frame | Gemini tiles | Strict Qwen full frame | Strict Qwen tiles |
+|---|---:|---:|---:|---:|
+| G336 | $0.30970 / — | $0.67913 / 136.95 (442.12) | $0.02729 / 101.47 (215.52) | $0.03039 / 81.52 (279.32) |
+| G339 | $0.21053 / — | $0.47575 / 99.53 (327.49) | $0.02406 / 162.38 (216.25) | $0.03019 / 174.09 (280.93) |
+| G329 | $0.08426 / — | $0.32425 / 76.32 (237.74) | $0.00403 / 7.35 (25.93) | $0.00819 / 19.37 (67.97) |
+| G421 | $0.22036 / — | $0.42713 / 216.78 (446.88) | $0.00944 / 20.81 (77.52) | $0.01299 / 31.35 (117.54) |
+| G420 | $0.05519 / — | $0.21053 / 122.17 (284.03) | $0.00312 / 4.84 (12.47) | $0.00508 / 10.20 (34.35) |
+| Total cost | $0.88004 | $2.11680 | $0.06793 | $0.08684 |
+
+The completed arms recorded $3.15160, including $0.88004 for the archive
+and excluding any charges from the abandoned Gemini tile attempts. The
+first Gemini tile run stopped in G339 when a stream ended without a
+finish reason. The rerun reused G336 and completed all five clips. In
+the completed outputs, both Gemini arms had no invalid responses or
+truncations. Qwen full frame had 10/40 invalid responses, one invalid box
+row, and one truncation; Qwen tiles had 48/160 invalid responses, zero
+invalid box rows, and one truncation. Truncations can also count as
+invalid responses. G420 had no MEVA annotations; Qwen's no-object replies
+there were plain text rather than JSON and count as invalid (8 full-frame,
+32 tiled).
+
+To generate the side-by-side G336 small-person gallery, use
+`python -m alive_labeler.raw_gallery` with the same `--data` manifest,
+`--output "$HOME/halo-trace-share/raw-grounding.html"`, and one
+`--arm LABEL TRACE_DIRECTORY` per arm.
+
 ### Raw Qwen3-VL grounding
 
 Run `clip` for one request containing all marked keyframes, or `frame` for one request per
