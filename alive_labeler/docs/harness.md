@@ -922,6 +922,77 @@ processor and unpacked batches, plus a training smoke test. The
 checkpoint's trainability is separate from whether the hosted output
 can be distilled.
 
+#### Fixed-call track and activity pilot
+
+This zero-shot pilot tests the image format before creating any SFT
+rows. It reads the prior review runner's `plain_0.01` output (RT-DETRv2
+4 × 4 crops with 640 × 640 preprocessing and cross-tile NMS) and runs
+ByteTrack. It reviews at most eight tracks per clip, ranked by number
+of observations and then mean detector score. Predictions outside
+that cap are excluded from both the before- and after-review scores;
+the uncapped ByteTrack baseline is reported separately.
+
+Each review request has two images: the full keyframe with the largest
+box highlighted, and a contact sheet of the track's crops with frame
+numbers. The model keeps or rejects the track, or fixes one box using
+full-frame integer XYXY coordinates on a 0–1000 grid. An invalid review
+leaves the box score unchanged, but only explicitly kept or fixed
+tracks appear in the next request. That activity request shows a grid
+of actor rows and frame columns plus a full context frame. The answer
+contains only the 37 MEVA activity types, displayed actor IDs, and
+inclusive start/end keyframes.
+
+Recall size bands use MEVA box heights; precision bands use predicted
+heights. A rejected track counts as MEVA-matched if any of its
+observations matched before review. Activity F1 reuses the evaluator's
+type-by-keyframe score on annotated keyframes. A second F1 also
+requires the full actor set. It maps kept tracks one-to-one to MEVA
+tracks by descending counts of matched observations; an unmapped
+actor cannot match a ground-truth actor.
+
+```bash
+python -m alive_labeler.track_activity \
+  --data "$HOME/halo-meva-pilot/clips.json" \
+  --detector-results "$HOME/halo-two-detector-results/teacher" \
+  --output "$HOME/halo-trace-share/track-activity" --qwen-url "$QWEN_URL"
+```
+
+`QWEN_URL` is the existing 4B endpoint's OpenAI-compatible base URL,
+including `/v1`. The 27B teacher uses strict distillable routing;
+Gemini is comparison-only. The output includes the exact image pairs,
+model replies, and `index.html`. No training rows are generated.
+
+On the five pilot clips, the cap selected 36 tracks: eight each on
+G336, G339, G329, and G421, and four on G420. Uncapped ByteTrack matched
+115 of 215 boxes at 10.43% precision. The selected tracks matched 47
+of 215 at 19.42% precision before review. All three reviewers retained
+47 matches: 0/93 under 40 px, 0/16 at 40–<100 px, and 47/106 at
+100 px or taller. The cap removed all starting matches below 100 px,
+so this run does not measure review quality on matched small objects.
+
+| Reviewer | Box precision after | Rejected matched / unmatched | Fixes improved / unmatched | Mean matched fix IoU before → after | Activity F1 | Exact-actor activity F1 |
+|---|---:|---:|---:|---:|---:|---:|
+| Base Qwen3-VL-4B | 24.87% | 0 / 10 | 0 / 6 | — | 0.00% | 0.00% |
+| Strict Qwen3.8-27B | 23.74% | 0 / 8 | 1 / 2 | 0.068 → 0.607 | 35.42% | 0.00% |
+| Gemini Neon (comparison only) | 22.82% | 0 / 7 | 2 / 8 | 0.174 → 0.716 | 47.06% | 23.88% |
+
+Each model made 41 calls with no request errors or syntactically
+invalid JSON. Four of the five 4B activity replies failed schema
+validation: two used end index 8 rather than 7, and two used activity
+IDs outside the allowed list. The other activity reply was an empty
+list. No activity or review replies failed validation on the other models.
+
+| Reviewer | Prompt tokens | Completion tokens | Invalid replies | Cost |
+|---|---:|---:|---:|---:|
+| Base Qwen3-VL-4B | 54,271 | 810 | 4/41 | ≤ $0.136, estimated |
+| Strict Qwen3.8-27B | 54,831 | 617 | 0/41 | $0.00547 |
+| Gemini Neon (comparison only) | 96,618 | 11,393 | 0/41 | $0.46075 |
+
+The 4B estimate uses the whole 487-second launcher wall time at
+$1 per A10G-hour, including startup and idle time while the routed
+calls ran. The endpoint finished paused. Total estimated and reported
+cost was at most $0.602.
+
 #### Staged MEVA KF1 training-trace run
 
 The local source list is `$HOME/halo-meva-training-150/sources.txt`. It contains

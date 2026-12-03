@@ -31,6 +31,14 @@ from alive_labeler.tile_sweep import (
     size_groups,
     summarize,
 )
+from alive_labeler.track_activity import (
+    activity_answer,
+    actor_events,
+    box_metrics,
+    review_answer,
+    run_clip,
+    track_weights,
+)
 
 BOX = [0.1, 0.1, 0.3, 0.3]
 OTHER = [0.5, 0.5, 0.8, 0.8]
@@ -563,6 +571,48 @@ def test_equal_confidences_form_one_recall_operating_point():
     predictions = {"a": [track("tp", 0), track("fp", 0, box=OTHER)]}
     result = score(truth, predictions, ["person"], 1.0)
     assert result["map_at_0_5"] == result["precision_at_matched_recall"] == 0.5
+
+
+def test_actor_check_requires_correct_grounded_ids():
+    truth = {"a": [{**track("gt", 0), "class": "person"}]}
+    predictions = {"a": [track("T1", 0), track("T2", 0, box=OTHER)]}
+    weights = track_weights(truth, predictions)
+    activity = [{"type": "person_rides_bicycle", "actor_track_ids": ["gt"], "evidence_frames": [0]}]
+    event = {"type": "person_rides_bicycle", "start": 0, "end": 0}
+    right = activity_answer(json.dumps([{**event, "actor_track_ids": ["T1"]}]), predictions["a"], 1)
+    wrong = activity_answer(json.dumps([{**event, "actor_track_ids": ["T2"]}]), predictions["a"], 1)
+    assert score_events({"a": activity}, {"a": wrong})["f1"] == 1
+    assert actor_events({"a": activity}, {"a": wrong}, weights)["f1"] == 0
+    assert actor_events({"a": activity}, {"a": right}, weights)["f1"] == 1
+    with pytest.raises(ValueError, match="actor ID"):
+        activity_answer(json.dumps([{**event, "actor_track_ids": ["unknown"]}]), predictions["a"], 1)
+
+
+def test_track_activity_uses_two_images_and_scores_fixes(tmp_path):
+    frame = tmp_path / "frame.jpg"
+    Image.new("RGB", (64, 48), "navy").save(frame)
+    tracks = [track("T1", 0, box=[0.08, 0.08, 0.32, 0.32]), track("T2", 0, box=OTHER)]
+    clip = {"id": "a", "height": 48, "tracks": [track("gt", 0)]}
+    event = {"type": "person_rides_bicycle", "actor_track_ids": ["T1"], "start": 0, "end": 0}
+    replies = iter([{"decision": "fix_box", "frame": 0, "box": [100, 100, 300, 300]}, {"decision": "reject"}, [event]])
+    calls = []
+
+    def send(content):
+        calls.append(content)
+        assert [part["type"] for part in content] == ["text", "image_url", "image_url"]
+        return {"choices": [{"message": {"content": json.dumps(next(replies))}, "finish_reason": "stop"}]}
+
+    result = run_clip(
+        send, tmp_path, tmp_path / "result", [frame], clip, tracks, {"T1": [frame, frame], "T2": [frame, frame]}
+    )
+    assert len(calls) == 3
+    assert result["rejects"] == {"unmatched": 1}
+    assert result["fixes"][0]["outcome"] == "improved"
+    assert result["activity"]["answer"] == [{**event, "evidence_frames": [0]}]
+    assert result["kept"][0]["boxes"][0]["box"] == BOX
+    assert box_metrics([clip], {"a": result["kept"]})["<40"]["precision"] == 1
+    with pytest.raises(ValueError, match="track decision"):
+        review_answer('{"decision":"fix_box","frame":1,"box":[100,100,300,300]}', tracks[0])
 
 
 def test_event_scoring_ignores_unannotated_frames_and_keeps_gaps(tmp_path):
