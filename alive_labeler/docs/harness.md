@@ -1201,8 +1201,44 @@ clips on training cameras. Draw 75 indoor and 75 outdoor clips, assigning
 site quotas proportional to the available clips in each view by largest
 remainder. Within each site/view group, shuffle clips per camera with seed
 27 and cycle through cameras to fill its quota. Neither validation nor
-final test supplies windows or rows to train on. No new clips or rows have
-been generated for this split.
+final test supplies windows or rows to train on.
+
+#### Camera-disjoint SFT export
+
+The full export uses 473 training clips and 118 validation clips. It
+reserves the hand-label clips for separate evaluation and does not process
+the final-test cameras. Each eligible clip supplies an eight-keyframe
+window. Detection and export are separate resumable stages:
+
+```bash
+args=(--index "$HOME/halo-meva-annotated-index.txt"
+      --output "$HOME/halo-trace-share/meva-sft")
+python -m alive_labeler.sft_dataset detect "${args[@]}"
+python -m alive_labeler.sft_dataset export "${args[@]}"
+```
+
+Detection caches RT-DETRv2 4 × 4 proposals in clip-sized files and keeps
+the lower scores for the empty-tile guard. Export uses the 0.10 cutoff and
+lossless ByteTrack. Run export with the strict Qwen verification credential
+available. It writes separate `train/` and `validation/` JSONL shards and
+a shared verification ledger. Rerun a stage with the same arguments to
+reuse completed work. If export runs before detection finishes, rerun it
+to pick up the remaining clips. Keep the output outside the checkout.
+
+Per clip, export up to 20 keeps, 20 verified removes, ten numbered
+16-crop review sheets, and two verified empty-add tiles. Fixes, positive
+adds, and mapped activity targets are not capped. The sheets teach an
+explicit list of empty crop numbers; omission means do not remove, not
+that a crop necessarily contains an object. The metrics file reports
+completion, verification spend, and the row and activity mix per split.
+
+For Halo SFT, use local JSONL with `conversation_field: conversation` and
+`tools_field: tools`. Each conversation has two inline JPEGs. Load the
+train and validation shards separately, or combine them as a saved
+Hugging Face `DatasetDict` with `train` and `validation` splits. Leave
+`test_size` unset so Halo uses those splits without reshuffling the
+cameras. Use a multimodal checkpoint and disable packing and padding-free
+training.
 
 #### Historical staged MEVA KF1 training-trace run
 

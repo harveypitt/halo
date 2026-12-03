@@ -16,12 +16,20 @@ from alive_labeler.falcon import Detection, FalconRequestError, falcon_detector,
 from alive_labeler.falcon_grid import recall as grid_recall
 from alive_labeler.falcon_grid import regions as grid_regions
 from alive_labeler.metrics import score, score_events, track_motion
-from alive_labeler.meva import activity_anchor, extract_keyframes, load_events, load_tracks, video_dimensions
+from alive_labeler.meva import (
+    ANNOTATION_REVISION,
+    activity_anchor,
+    extract_keyframes,
+    load_events,
+    load_tracks,
+    video_dimensions,
+)
 from alive_labeler.miss_gallery import categorize
 from alive_labeler.pilot import no_teacher_route, review_usage
 from alive_labeler.raw_benchmark import collect, stitch, tiles, tracked
 from alive_labeler.raw_benchmark import run as run_raw_benchmark
 from alive_labeler.raw_qwen import completion, decode_boxes, mean_best_iou, predict_clip
+from alive_labeler.sft_dataset import clip_rows, dataset_sources
 from alive_labeler.sft_trial import (
     activity_targets,
     add_candidates,
@@ -775,6 +783,68 @@ def test_sft_trial_preserves_activity_gaps_and_exports_inline_images(tmp_path):
     assert [base64.b64decode(part["image"].split(",", 1)[1]) for part in parts[1:]] == [
         path.read_bytes() for path in paths
     ]
+
+
+def test_sft_dataset_uses_camera_splits_and_excludes_hand_labels(tmp_path):
+    def source(i, camera):
+        return f"2018-03-05.13-{i:02d}-00.13-59-00.school.{camera}"
+
+    hand = [source(i, "G100") for i in range(20)]
+    train, val, test = source(20, "G100"), source(21, "G101"), source(22, "G102")
+    index = tmp_path / "index"
+    index.write_text("\n".join(["23 meva clips", "23 eo", val, *hand, test, train]))
+    labels = tmp_path / "hand.md"
+    labels.write_text("\n".join(f"`{cid}`" for cid in hand))
+    manifest = tmp_path / "split.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "annotation_revision": ANNOTATION_REVISION,
+                "hand_label_clip_list": labels.name,
+                "splits": {"train": ["G100"], "validation": ["G101"], "test": ["G102"]},
+            }
+        )
+    )
+    assert dataset_sources(index, manifest) == {"train": [train], "validation": [val]}
+
+
+def test_sft_dataset_caps_teacher_verified_reviews_but_not_box_fixes(monkeypatch, tmp_path):
+    frame = tmp_path / "input.jpg"
+    Image.new("RGB", (128, 128)).save(frame)
+    counts = {"keep": 21, "fix_box": 22, "verify_empty": 16 * 11}
+    context = {
+        "clip": {"height": 128, "events": []},
+        "frames": [frame],
+        "directory": tmp_path,
+        "activities": [],
+        "tracks": [],
+        "mapping": {},
+        "candidates": [],
+        "outcomes": {},
+        "fixes": {},
+    }
+    monkeypatch.setattr("alive_labeler.sft_dataset.track_inputs", lambda *a, **kw: ("review", [frame]))
+    for decision, count in counts.items():
+        for i in range(count):
+            tid = f"{decision}:{i}"
+            track = {"id": tid, "boxes": [{"frame": 0, "box": BOX}]}
+            context["candidates"].append({"clip": "clip", "band": "<40", "track": track})
+            context["outcomes"][tid] = (decision, None)
+            if decision == "fix_box":
+                context["fixes"][tid] = {0: {"frame": 0, "box": [100, 100, 300, 300]}}
+
+    class Teacher:
+        def batch(self, job):
+            _, tracks = job
+            assert len(tracks) == 16
+            return tracks, list(range(1, 4))
+
+    rows = list(clip_rows(context, [], [], Teacher()))
+    assert [row[0] for row in rows].count("keep") == 20
+    assert [row[0] for row in rows].count("fix_box") == 22
+    assert [row[0] for row in rows].count("remove") == 20
+    assert [row[0] for row in rows].count("review16") == 10
+    assert all(row[-1] == [1, 2, 3] for row in rows if row[0] == "review16")
 
 
 def test_sft_trial_interleaves_sizes_before_repeating_a_band():
