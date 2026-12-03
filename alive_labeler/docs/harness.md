@@ -857,6 +857,57 @@ To generate the side-by-side G336 small-person gallery, use
 `--output "$HOME/halo-trace-share/raw-grounding.html"`, and one
 `--arm LABEL TRACE_DIRECTORY` per arm.
 
+#### Base Qwen3-VL 4B and GLM 5.4
+
+For the base `Qwen/Qwen3-VL-4B-Instruct` comparison, set `QWEN_URL` to
+the Hugging Face endpoint's OpenAI-compatible base URL (including `/v1`)
+and `ALIVE_LABELER_API_KEY` to its credential. Use `--model qwen4b`, with
+one run each for `--mode frame` and `--mode tile`. Both use the same
+grounding prompt, 8,192-token streaming cap, and scoring as the other
+arms. Full-frame input is resized to fit the harness's 1,310,720-pixel
+budget. The 1,104 × 621 or 1,104 × 617 tiles already fit and are not
+resized. Cost is estimated at $1/hour from clip wall time, not from
+OpenRouter usage; it excludes endpoint startup and idle time.
+
+| Base Qwen 4B arm | Stage | MEVA recall | <40 px | 40–<100 px | ≥100 px | Boxes | mAP50 | Stationary-ignore mAP50 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Full frame | Raw | 79/215 (36.74%) | 2/93 | 3/16 | 74/106 | 291 | 6.05% | 6.05% |
+| Full frame | ByteTrack | 68/215 (31.63%) | 2/93 | 0/16 | 66/106 | 248 | 5.31% | 7.38% |
+| Tiles | Raw | 121/215 (56.28%) | 18/93 | 14/16 | 89/106 | 644 | 7.22% | 7.22% |
+| Tiles | ByteTrack | 109/215 (50.70%) | 16/93 | 14/16 | 79/106 | 516 | 6.97% | 15.51% |
+
+Tiled 4B matched seven more boxes than tiled strict 27B and nine fewer
+than tiled Gemini before ByteTrack. Both Qwen models matched 18/93
+boxes under 40 px, compared with 23/93 for Gemini tiles. The results
+compare the served arms, not model size in isolation: the endpoint and
+full-frame input sizes differ.
+
+Each cell is estimated cost / wall seconds (sum of request seconds).
+
+| Clip | Base Qwen 4B full frame | Base Qwen 4B tiles |
+|---|---:|---:|
+| G336 | $0.11923 / 429.24 (1358.64) | $0.13480 / 485.27 (1789.12) |
+| G339 | $0.05362 / 193.05 (257.36) | $0.01152 / 41.47 (164.12) |
+| G329 | $0.00213 / 7.66 (27.75) | $0.00658 / 23.68 (81.76) |
+| G421 | $0.00638 / 22.96 (85.26) | $0.00942 / 33.91 (128.29) |
+| G420 | $0.00100 / 3.62 (13.04) | $0.00248 / 8.93 (33.97) |
+| Total cost | $0.18237 | $0.16479 |
+
+Full frame had 7/40 invalid responses and tiles had 7/160; all 14 were
+truncated and none produced invalid box rows. G336 accounted for 13 of
+the 14 truncations. The benchmark estimated $0.35 in clip compute and
+the endpoint was paused after both arms.
+
+OpenRouter lists `z-ai/glm-5.4` with text, image and video inputs and
+text output. The strict one-image preflight first failed because the Qwen
+price limit was too low. With the limit raised to the published GLM rates
+and both strict routing flags still enabled, OpenRouter returned HTTP
+404: the account's allowed-provider list does not overlap with the GLM
+routes. The non-strict preflight hit the same allowlist. After the access
+update, both preflights still returned that same HTTP 404 on the benchmark
+credential. Neither GLM arm ran; eligibility as a distillable teacher
+remains unverified.
+
 ### Raw Qwen3-VL grounding
 
 Run `clip` for one request containing all marked keyframes, or `frame` for one request per

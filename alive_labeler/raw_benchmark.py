@@ -12,12 +12,14 @@ from PIL import Image
 from alive_labeler.budget import check_router_budget, openrouter_cost
 from alive_labeler.correction import recall_by_height
 from alive_labeler.falcon import byte_track
-from alive_labeler.media import image_block
+from alive_labeler.media import image_block, keyframe_image
 from alive_labeler.metrics import iou, score, track_motion
-from alive_labeler.pilot import GEMINI, OPENROUTER, STRICT, TEACHER, write_json
+from alive_labeler.pilot import GEMINI, OPENROUTER, QWEN, STRICT, TEACHER, write_json
 from alive_labeler.raw_qwen import completion, decode_boxes, grounding_prompt
+from alive_labeler.review import QWEN_KEYFRAME_MAX_PIXELS
 
-MODELS = {"gemini": GEMINI, "opus": "anthropic/claude-opus-5.5", "qwen": TEACHER}
+MODELS = {"gemini": GEMINI, "opus": "anthropic/claude-opus-5.5", "qwen": TEACHER, "qwen4b": QWEN}
+QWEN4B_HOURLY_RATE = 1.0
 
 
 def tiles(width, height):
@@ -82,15 +84,14 @@ def collect(path, frame, classes, model, mode, complete):
             if mode == "tile":
                 buffer = io.BytesIO()
                 source.crop(region).convert("RGB").save(buffer, "JPEG", quality=95)
-                data = buffer.getvalue()
+                block = image_block(buffer.getvalue(), "image/jpeg")
             else:
-                data = path.read_bytes()
-            block = image_block(data, "image/jpeg")
+                block = keyframe_image(path, QWEN_KEYFRAME_MAX_PIXELS if model == "qwen4b" else None)
             started = monotonic()
             result = complete(
                 [
                     {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{block['data']}"}},
+                    {"type": "image_url", "image_url": {"url": f"data:{block['mimeType']};base64,{block['data']}"}},
                 ]
             )
             elapsed = monotonic() - started
@@ -122,12 +123,14 @@ def run(manifest, output, model, mode, budget, replay=None, *, resume=False):
     data = json.loads(manifest.read_text())
     clips, classes = data["clips"], data["classes"]
     output.mkdir(parents=True, exist_ok=resume)
-    key = None if replay else os.environ["INTEL_OPENROUTER_API_KEY"]
+    local = model == "qwen4b"
+    url = os.environ["QWEN_URL"] if local else OPENROUTER
+    key = None if replay else os.environ["ALIVE_LABELER_API_KEY" if local else "INTEL_OPENROUTER_API_KEY"]
     metadata = {
         "model": MODELS[model],
-        "comparison_only": model != "qwen",
+        "comparison_only": model in ("gemini", "opus"),
         "training_eligible": False,
-        "purpose": "comparison_only" if model != "qwen" else "evaluation_only",
+        "purpose": "comparison_only" if model in ("gemini", "opus") else "evaluation_only",
         "provider": STRICT if model == "qwen" else None,
         "mode": mode,
         "max_tokens": 8192,
@@ -143,6 +146,10 @@ def run(manifest, output, model, mode, budget, replay=None, *, resume=False):
     usage_costs = []
     expected = sum(len(c["frames"]) for c in clips)
     check_router_budget([], expected, budget)
+    active_seconds = 0
+
+    def endpoint_cost(seconds):
+        return seconds * QWEN4B_HOURLY_RATE / 3600
 
     def complete(content):
         options = {
@@ -151,12 +158,12 @@ def run(manifest, output, model, mode, budget, replay=None, *, resume=False):
             "max_tokens": 8192,
         }
         try:
-            return completion(OPENROUTER, key, MODELS[model], content, **options)
+            return completion(url, key, MODELS[model], content, **options)
         except ValueError as error:
             if str(error) != "Completion stream ended before a finish reason":
                 raise
         return completion(
-            OPENROUTER,
+            url,
             key,
             MODELS[model],
             content,
@@ -190,10 +197,13 @@ def run(manifest, output, model, mode, budget, replay=None, *, resume=False):
             prior = json.loads(saved.read_text())
             rows, records = prior["raw"], prior["responses"]
             seconds = prior.get("wall_seconds")
-            for frame in range(len(clip["frames"])):
-                costs = [openrouter_cost(row["response"].get("usage", {})) for row in records if row["frame"] == frame]
-                usage_costs.append(None if None in costs else sum(costs))
-            check_router_budget(usage_costs, expected, budget)
+            if not local:
+                for frame in range(len(clip["frames"])):
+                    costs = [
+                        openrouter_cost(row["response"].get("usage", {})) for row in records if row["frame"] == frame
+                    ]
+                    usage_costs.append(None if None in costs else sum(costs))
+                check_router_budget(usage_costs, expected, budget)
         else:
             rows, records = [], []
             jobs = [(manifest.parent / f["file"], i) for i, f in enumerate(clip["frames"])]
@@ -208,19 +218,26 @@ def run(manifest, output, model, mode, budget, replay=None, *, resume=False):
                         boxes, batch = result
                         rows.extend(boxes)
                         records.extend(batch)
-                        costs = [openrouter_cost(r["response"].get("usage", {})) for r in batch]
-                        usage_costs.append(None if None in costs else sum(costs))
+                        if not local:
+                            costs = [openrouter_cost(r["response"].get("usage", {})) for r in batch]
+                            usage_costs.append(None if None in costs else sum(costs))
                     write_json(output / f"{cid}.partial.json", records)
                     if errors:
                         raise RuntimeError(f"{model} {mode} {cid}: {errors[0]}")
-                    check_router_budget(usage_costs, expected, budget)
+                    if local:
+                        if endpoint_cost(active_seconds + monotonic() - start) >= budget:
+                            raise RuntimeError("Stopping: estimated Qwen 4B endpoint cost reached the arm budget")
+                    else:
+                        check_router_budget(usage_costs, expected, budget)
             seconds = monotonic() - start
+        if local:
+            active_seconds += seconds
         raw[cid] = [{**row, "id": str(i)} for i, row in enumerate(rows)]
         linked[cid] = tracked(raw[cid], len(clip["frames"]))
         counts = Counter(key for rec in records for key in ("truncated", "invalid_response") if rec[key])
         costs = [openrouter_cost(r["response"].get("usage", {})) for r in records]
         reports[cid] = {
-            "cost": None if None in costs else sum(costs),
+            "cost": endpoint_cost(seconds) if local else None if None in costs else sum(costs),
             "wall_seconds": seconds,
             "requests": len(records),
             "request_seconds": None if replay else sum(row["seconds"] for row in records),

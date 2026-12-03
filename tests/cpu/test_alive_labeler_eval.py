@@ -58,6 +58,28 @@ def test_raw_stitch_suppresses_only_cross_tile_same_class_duplicates():
     assert result[0]["boxes"][0]["box"] == pytest.approx([0.448, 0.2, 0.55, 0.5])
 
 
+@pytest.mark.parametrize(("mode", "size", "count"), [("frame", (1504, 832), 1), ("tile", (1104, 621), 4)])
+def test_raw_qwen4b_full_frame_resize_and_native_tiles(tmp_path, mode, size, count):
+    path = tmp_path / "frame.jpg"
+    Image.new("RGB", (1920, 1080)).save(path)
+
+    def complete(content):
+        assert "bbox_2d" in content[0]["text"]
+        encoded = content[1]["image_url"]["url"].split(",", 1)[1]
+        with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
+            assert image.size == size
+        return {
+            "choices": [
+                {"finish_reason": "stop", "message": {"content": '[{"label":"person","bbox_2d":[100,200,300,400]}]'}}
+            ]
+        }
+
+    boxes, records = collect(path, 0, {"person": "human"}, "qwen4b", mode, complete)
+    assert len(boxes) == len(records) == count
+    if mode == "frame":
+        assert boxes[0]["boxes"][0]["box"] == [0.1, 0.2, 0.3, 0.4]
+
+
 @pytest.mark.parametrize(
     ("candidates", "expected"),
     [
