@@ -696,6 +696,119 @@ python -m alive_labeler.falcon_grid --data "$HOME/halo-meva-pilot/clips.json" \
   --probes "$HOME/halo-falcon-grid-full-frame.jsonl"
 ```
 
+#### Five-clip native detector sweep
+
+The sweep scores person, vehicle, and bike proposals on the same 40
+keyframes without ByteTrack. The 215 MEVA observations include 93 under
+40 px tall: 3 under 10 px, 13 from 10 to under 20 px, and 77 from 20 to under
+40 px. All 93 are on G336, including 85 people and 8 bikes.
+
+For each square grid, adjacent crops overlap by about 15%. Bounds align
+crop dimensions to 16 pixels so Falcon can use the source pixels without
+resizing. YOLO, RT-DETR, and Qwen pad native inputs to multiples of 32
+without scaling the image. Boxes map back to the source frame before
+same-class cross-tile suppression at IoU 0.5. With confidence scores, the
+higher-scored box wins; otherwise the farther box from an interior crop
+edge wins. MEVA matching uses one-to-one, same-class IoU ≥ 0.5.
+
+- Falcon uses three serial calls per crop, one per class prompt, with a
+  768-output-token cap. The 1 × 1 arm is unavailable on this deployment:
+  1920 px exceeds the 1536 px JSON default, and even if the request used
+  a higher limit, the 8,192-token sequence would not leave room for 768 output
+  tokens after native image patches. No deployment limit was changed.
+- Base Qwen3-VL-4B uses streamed JSON grounding with an 8,192-token cap
+  and retries truncated replies at 12,288. The first four native
+  full-frame replies were still invalid at 12,288 with default sampling.
+  A repetition penalty of 1.16 produced valid JSON on the first frame
+  in a smoke test, so the scored sweep used that setting on
+  all grids. A live probe matched the padded image-token counts for both
+  source heights at every grid size.
+- The conventional detectors use public COCO weights: Ultralytics YOLO11s
+  (AGPL-3.0, benchmark only) and PekingU RT-DETRv2-R18
+  (Apache-2.0). Both run at native size and with their default 640 px
+  preprocessing as a reference. Scores down to 0.01 are kept; the
+  0.25 rows rescore the same proposals. mAP50 uses ranked real confidence
+  scores. No Alive internal weights are used.
+
+RT-DETRv2-R18 with 4 × 4 crops and its default resize found **179/215**
+annotations at the 0.01 cutoff, including **60/85** small people on G336.
+It returned 34,027 proposals and reached 16.0% mAP50. At 0.25 it found
+154/215 annotations and 45/85 small people from 1,741 proposals, with
+15.4% mAP50. The best native RT-DETR grid was 2 × 2 (157/215 at 0.01);
+using smaller native crops did not reproduce the gains from resizing.
+YOLO11s did best overall with a native full frame at 0.01 (147/215).
+
+Base Qwen3-VL-4B peaked at 4 × 4 (122/215), but still missed 65 of
+85 small G336 people. Falcon also peaked at 4 × 4 (125/215, with 32/85
+small G336 people). Neither arm supplies confidence scores for ranked mAP50.
+
+| Falcon grid | All /215 | <40 /93 | 40–<100 /16 | ≥100 /106 | <10 /3 | 10–<20 /13 | 20–<40 /77 | G336 people /85 | Boxes | Calls | At token cap | Crop seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 × 1 | Unavailable | — | — | — | — | — | — | — | — | — | — | — |
+| 2 × 2 | 114 | 24 | 13 | 77 | 0 | 3 | 21 | 24 | 2,141 | 480 | 6 | 524 |
+| 3 × 3 | 116 | 25 | 14 | 77 | 0 | 3 | 22 | 25 | 1,065 | 1,080 | 1 | 726 |
+| 4 × 4 | 125 | 32 | 14 | 79 | 0 | 3 | 29 | 32 | 2,752 | 1,920 | 7 | 1,098 |
+| 5 × 5 | 75 | 27 | 12 | 36 | 0 | 3 | 24 | 27 | 4,574 | 3,000 | 13 | 1,531 |
+
+Falcon returned valid responses, but 27 of 6,480 requests reached the
+raised cap. Three follow-up calls at 4,096 tokens still reached the cap
+and took about 60 seconds per crop. The table uses the original 768-token
+run throughout; the sweep does not establish what an uncapped run would recover.
+
+| Qwen3-VL-4B grid | All /215 | <40 /93 | 40–<100 /16 | ≥100 /106 | <10 /3 | 10–<20 /13 | 20–<40 /77 | G336 people /85 | Boxes | Calls | Truncated / invalid | Crop seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 × 1 | 103 | 12 | 10 | 81 | 0 | 0 | 12 | 12 | 294 | 40 | 0 / 0 | 353 |
+| 2 × 2 | 114 | 9 | 14 | 91 | 0 | 0 | 9 | 9 | 431 | 161 | 1 / 1 | 961 |
+| 3 × 3 | 114 | 19 | 14 | 81 | 0 | 0 | 19 | 19 | 572 | 361 | 0 / 7 | 903 |
+| 4 × 4 | 122 | 20 | 13 | 89 | 0 | 0 | 20 | 20 | 638 | 640 | 0 / 5 | 953 |
+| 5 × 5 | 76 | 16 | 11 | 49 | 0 | 0 | 16 | 16 | 850 | 1,001 | 0 / 2 | 1,373 |
+
+The truncated column counts replies still truncated after retry. Crop
+seconds sum per-crop elapsed time; Qwen requests overlap.
+Estimated endpoint compute was about $1.91, including startup, the discarded
+Qwen attempt, and the Falcon cap probe, at $0.80 per L4-hour and $1 per A10G-hour. Both endpoints
+were paused after the sweep. The conventional detectors ran on CPU.
+
+Counts below are matches before tracking. Each pair is at confidence
+0.01 / 0.25. The small sub-bands use box height in the source frame.
+
+| Detector / input | Grid | All /215 | <40 /93 | 40–<100 /16 | ≥100 /106 | <10 /3 | 10–<20 /13 | 20–<40 /77 | G336 people /85 | mAP50 (%) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| YOLO11s native | 1 × 1 | 147 / 110 | 37 / 18 | 14 / 10 | 96 / 82 | 0 / 0 | 1 / 0 | 36 / 18 | 37 / 18 | 13.1 / 11.0 |
+| YOLO11s native | 2 × 2 | 144 / 111 | 34 / 17 | 14 / 12 | 96 / 82 | 0 / 0 | 0 / 0 | 34 / 17 | 34 / 17 | 12.5 / 10.9 |
+| YOLO11s native | 3 × 3 | 146 / 119 | 38 / 19 | 14 / 13 | 94 / 87 | 0 / 0 | 1 / 0 | 37 / 19 | 38 / 19 | 9.7 / 8.7 |
+| YOLO11s native | 4 × 4 | 133 / 112 | 31 / 18 | 13 / 12 | 89 / 82 | 0 / 0 | 0 / 0 | 31 / 18 | 31 / 18 | 9.9 / 9.2 |
+| YOLO11s native | 5 × 5 | 106 / 78 | 36 / 17 | 13 / 13 | 57 / 48 | 0 / 0 | 1 / 0 | 35 / 17 | 36 / 17 | 4.0 / 3.5 |
+| YOLO11s default | 1 × 1 | 124 / 92 | 14 / 4 | 14 / 11 | 96 / 77 | 0 / 0 | 0 / 0 | 14 / 4 | 14 / 4 | 13.2 / 11.5 |
+| YOLO11s default | 2 × 2 | 137 / 115 | 28 / 16 | 14 / 13 | 95 / 86 | 0 / 0 | 1 / 0 | 27 / 16 | 28 / 16 | 12.5 / 11.5 |
+| YOLO11s default | 3 × 3 | 143 / 120 | 32 / 17 | 14 / 14 | 97 / 89 | 0 / 0 | 1 / 0 | 31 / 17 | 32 / 17 | 9.5 / 8.5 |
+| YOLO11s default | 4 × 4 | 136 / 114 | 31 / 17 | 14 / 11 | 91 / 86 | 0 / 0 | 2 / 0 | 29 / 17 | 31 / 17 | 11.4 / 10.6 |
+| YOLO11s default | 5 × 5 | 97 / 74 | 32 / 20 | 14 / 12 | 51 / 42 | 0 / 0 | 2 / 1 | 30 / 19 | 32 / 20 | 3.7 / 3.3 |
+| RT-DETRv2-R18 native | 1 × 1 | 113 / 72 | 32 / 17 | 16 / 14 | 65 / 41 | 0 / 0 | 0 / 0 | 32 / 17 | 32 / 17 | 5.3 / 4.5 |
+| RT-DETRv2-R18 native | 2 × 2 | 157 / 141 | 45 / 36 | 15 / 14 | 97 / 91 | 1 / 0 | 5 / 1 | 39 / 35 | 44 / 36 | 15.7 / 15.4 |
+| RT-DETRv2-R18 native | 3 × 3 | 152 / 130 | 43 / 31 | 15 / 14 | 94 / 85 | 1 / 0 | 6 / 3 | 36 / 28 | 41 / 31 | 8.4 / 8.0 |
+| RT-DETRv2-R18 native | 4 × 4 | 112 / 94 | 43 / 32 | 13 / 9 | 56 / 53 | 1 / 0 | 8 / 3 | 34 / 29 | 41 / 32 | 6.0 / 5.8 |
+| RT-DETRv2-R18 native | 5 × 5 | 52 / 37 | 30 / 22 | 4 / 3 | 18 / 12 | 1 / 0 | 1 / 1 | 28 / 21 | 29 / 22 | 1.1 / 1.0 |
+| RT-DETRv2-R18 default | 1 × 1 | 139 / 126 | 29 / 21 | 15 / 14 | 95 / 91 | 0 / 0 | 2 / 1 | 27 / 20 | 29 / 21 | 13.3 / 12.8 |
+| RT-DETRv2-R18 default | 2 × 2 | 159 / 133 | 45 / 30 | 15 / 15 | 99 / 88 | 0 / 0 | 6 / 3 | 39 / 27 | 45 / 30 | 13.2 / 12.5 |
+| RT-DETRv2-R18 default | 3 × 3 | 169 / 145 | 51 / 36 | 16 / 14 | 102 / 95 | 1 / 0 | 8 / 4 | 42 / 32 | 49 / 36 | 14.0 / 13.4 |
+| RT-DETRv2-R18 default | 4 × 4 | 179 / 154 | 62 / 46 | 16 / 15 | 101 / 93 | 1 / 1 | 9 / 5 | 52 / 40 | 60 / 45 | 16.0 / 15.4 |
+| RT-DETRv2-R18 default | 5 × 5 | 142 / 112 | 62 / 43 | 15 / 15 | 65 / 54 | 0 / 0 | 9 / 8 | 53 / 35 | 61 / 43 | 5.7 / 5.5 |
+
+The local detector arms need `ultralytics==8.3.222` and
+`transformers==4.57.1` in addition to the harness dependencies. Use
+`yolo-native`, `yolo-default`, `rtdetr-native`, or `rtdetr-default`
+in the command below. For `falcon` and `qwen4b`, use the running
+endpoint, set `SWEEP_ENDPOINT` (Falcon ends in `/v1/predictions`; Qwen
+ends in `/v1`) and `SWEEP_API_KEY`, and pause the endpoint when done.
+The collector flushes a JSONL record per crop. Use `--score-only` to
+read it without inference; the output omits incomplete grids.
+
+```bash
+python -m alive_labeler.tile_sweep yolo-native --data "$HOME/halo-meva-pilot/clips.json" \
+  --log "$HOME/halo-sweep-yolo11s-native.jsonl" --weights "$HOME/halo-yolo11s.pt"
+```
+
 #### Staged MEVA KF1 training-trace run
 
 The local source list is `$HOME/halo-meva-training-150/sources.txt`. It contains

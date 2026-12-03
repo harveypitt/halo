@@ -35,7 +35,7 @@ def tiles(width, height):
     return [(x, y, x + w, y + h) for y in dict.fromkeys((0, height - h)) for x in dict.fromkeys((0, width - w))]
 
 
-def stitch(groups, width, height):
+def stitch(groups, width, height, *, use_confidence=False):
     ranked = []
     for tile_index, (region, tracks) in enumerate(groups):
         left, top, right, bottom = region
@@ -57,9 +57,10 @@ def stitch(groups, width, height):
                 (left + r * (right - left)) / width,
                 (top + b * (bottom - top)) / height,
             ]
-            ranked.append((clearance, tile_index, {**track, "boxes": [{**row, "box": box}]}))
+            priority = (row["score"], clearance) if use_confidence else (clearance,)
+            ranked.append((priority, tile_index, {**track, "boxes": [{**row, "box": box}]}))
     kept = []
-    for _, tile, track in sorted(ranked, key=lambda item: -item[0]):
+    for _, tile, track in sorted(ranked, key=lambda item: item[0], reverse=True):
         box = track["boxes"][0]["box"]
         if any(
             previous != tile and other["class"] == track["class"] and iou(other["boxes"][0]["box"], box) >= 0.5

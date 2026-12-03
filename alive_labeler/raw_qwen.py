@@ -93,7 +93,18 @@ def mean_best_iou(clips, predictions):
     return total / count if count else None
 
 
-def completion(url, key, model, content, *, comparison_only=False, provider=None, max_tokens=8192, reasoning=None):
+def completion(
+    url,
+    key,
+    model,
+    content,
+    *,
+    comparison_only=False,
+    provider=None,
+    max_tokens=8192,
+    reasoning=None,
+    repetition_penalty=None,
+):
     body = {
         "model": model,
         "messages": [{"role": "user", "content": content}],
@@ -108,6 +119,8 @@ def completion(url, key, model, content, *, comparison_only=False, provider=None
         body.update(provider=provider, reasoning={"enabled": False})
     if reasoning is not None:
         body["reasoning"] = reasoning
+    if repetition_penalty is not None:
+        body["repetition_penalty"] = repetition_penalty
     request = Request(
         f"{url.rstrip('/')}/chat/completions",
         data=json.dumps(body).encode(),

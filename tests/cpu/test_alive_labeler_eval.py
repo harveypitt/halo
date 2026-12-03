@@ -22,6 +22,7 @@ from alive_labeler.pilot import no_teacher_route, review_usage
 from alive_labeler.raw_benchmark import collect, stitch, tiles
 from alive_labeler.raw_benchmark import run as run_raw_benchmark
 from alive_labeler.raw_qwen import completion, decode_boxes, mean_best_iou, predict_clip
+from alive_labeler.tile_sweep import local_box, pad_for_stride, predict_qwen, regions, size_groups, summarize
 
 BOX = [0.1, 0.1, 0.3, 0.3]
 OTHER = [0.5, 0.5, 0.8, 0.8]
@@ -104,6 +105,95 @@ def test_raw_stitch_suppresses_only_cross_tile_same_class_duplicates():
     result = stitch([((0, 0, 60, 100), left), ((40, 0, 100, 100), right)], 100, 100)
     assert [row["class"] for row in result] == ["person", "person", "bike"]
     assert result[0]["boxes"][0]["box"] == pytest.approx([0.448, 0.2, 0.55, 0.5])
+
+
+def test_sweep_scored_stitch_keeps_high_confidence_box_at_crop_edge():
+    strong = local_box("person", [85, 20, 100, 40], (100, 100), 0, 0.9)
+    weak = local_box("person", [5, 20, 23, 40], (100, 100), 0, 0.1)
+    groups = [((0, 0, 100, 100), [strong]), ((80, 0, 180, 100), [weak])]
+    result = stitch(groups, 180, 100, use_confidence=True)
+    assert len(result) == 1
+    assert result[0]["boxes"][0] == {"frame": 0, "box": [85 / 180, 0.2, 100 / 180, 0.4], "score": 0.9}
+
+
+def test_sweep_crops_cover_frames_without_resizing():
+    source = Image.new("RGB", (1920, 1080), (6, 10, 15))
+    for grid in (2, 3, 4, 5):
+        crop_regions = regions(*source.size, grid)
+        assert len(crop_regions) == len(set(crop_regions)) == grid**2
+        assert crop_regions[0][:2] == (0, 0)
+        assert crop_regions[-1][2:] == source.size
+        for i, (x, y, right, bottom) in enumerate(crop_regions):
+            assert (right - x) % 16 == (bottom - y) % 16 == 0
+            if i % grid:
+                assert x < crop_regions[i - 1][2]
+            if i >= grid:
+                assert y < crop_regions[i - grid][3]
+    frame = pad_for_stride(source)
+    assert frame.size == (1920, 1088)
+    assert frame.crop((0, 0, *source.size)).tobytes() == source.tobytes()
+
+
+def test_sweep_reports_size_subbands_and_ap_from_real_scores():
+    cid = "pilot.G336"
+    small = local_box("person", [5, 5, 10, 13], (100, 100), 0, 0.1)
+    medium = local_box("person", [5, 45, 15, 85], (100, 100), 0, 0.3)
+    clips = [
+        {
+            "id": cid,
+            "width": 100,
+            "height": 100,
+            "frames": [{}],
+            "tracks": [{**small, "id": "A"}, {**medium, "id": "B"}],
+        }
+    ]
+    records = [
+        {
+            "grid": 1,
+            "frame": 0,
+            "clip": cid,
+            "region": (0, 0, 100, 100),
+            "seconds": 1,
+            "boxes": [small, medium],
+            "calls": 1,
+            "truncated": 0,
+            "invalid": 0,
+        }
+    ]
+    assert size_groups(10, cid, "person") == ["overall", "<40", "10–<20", "G336 small person"]
+    assert size_groups(20, cid, "person") == ["overall", "<40", "20–<40", "G336 small person"]
+    report = summarize(clips, {"person": "human"}, records, "yolo-native")
+    assert report["1:0.01"]["recall"]["<10"] == [1, 1]
+    assert report["1:0.25"]["recall"]["G336 small person"] == [0, 1]
+    assert report["1:0.01"]["map_at_0_5"] == 1.0
+    assert report["1:0.25"]["map_at_0_5"] == 0.5
+    assert summarize(clips, {"person": "human"}, [{**records[0], "frame": 1}], "yolo-native") == {}
+    duplicate_crops = [{**records[0], "grid": 2, "region": (0, 0, 64, 64)}] * 4
+    assert summarize(clips, {"person": "human"}, duplicate_crops, "yolo-native") == {}
+
+
+def test_sweep_qwen_retries_at_larger_cap_and_maps_padded_boxes(monkeypatch):
+    caps = []
+
+    def open_request(request, *, timeout):
+        body = json.loads(request.data)
+        caps.append(body["max_tokens"])
+        assert body["repetition_penalty"] == 1.16
+        encoded = body["messages"][0]["content"][1]["image_url"]["url"].split(",", 1)[1]
+        with Image.open(io.BytesIO(base64.b64decode(encoded))) as picture:
+            assert picture.size == (64, 32)
+        complete = len(caps) == 2
+        choice = {
+            "delta": {"content": '[{"label":"person","bbox_2d":[250,250,500,500]}]' if complete else "["},
+            "finish_reason": "stop" if complete else "length",
+        }
+        return io.BytesIO(f"data: {json.dumps({'choices': [choice]})}\n\n".encode())
+
+    monkeypatch.setattr("alive_labeler.raw_qwen.urlopen", open_request)
+    boxes, stats = predict_qwen("https://mock.invalid/v1", "test", {"person": "human"}, Image.new("RGB", (40, 20)), 0)
+    assert caps == [8192, 12288]
+    assert boxes[0]["boxes"][0]["box"] == pytest.approx([0.4, 0.4, 0.8, 0.8])
+    assert stats == {"calls": 2, "truncated": 0, "invalid": 0}
 
 
 @pytest.mark.parametrize(("mode", "size", "count"), [("frame", (1504, 832), 1), ("tile", (1104, 621), 4)])
