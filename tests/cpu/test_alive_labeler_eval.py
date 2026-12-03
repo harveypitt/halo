@@ -13,6 +13,8 @@ from alive_labeler.budget import check_router_budget, openrouter_cost
 from alive_labeler.coco_export import export_coco
 from alive_labeler.eval import evaluate
 from alive_labeler.falcon import Detection, FalconRequestError, falcon_detector, run_falcon
+from alive_labeler.falcon_grid import recall as grid_recall
+from alive_labeler.falcon_grid import regions as grid_regions
 from alive_labeler.metrics import score, score_events, track_motion
 from alive_labeler.meva import activity_anchor, extract_keyframes, load_events, load_tracks, video_dimensions
 from alive_labeler.miss_gallery import categorize
@@ -23,6 +25,51 @@ from alive_labeler.raw_qwen import completion, decode_boxes, mean_best_iou, pred
 
 BOX = [0.1, 0.1, 0.3, 0.3]
 OTHER = [0.5, 0.5, 0.8, 0.8]
+
+
+def test_falcon_grid_native_geometry_cutoff_and_recall():
+    regions = grid_regions(1920, 1080)
+    assert len(regions) == 9
+    assert regions[:3] == [(0, 0, 768, 432), (576, 0, 1344, 432), (1152, 0, 1920, 432)]
+    assert regions[-1] == (1152, 648, 1920, 1080)
+    clip = {
+        "id": "G336",
+        "width": 1920,
+        "height": 1080,
+        "tracks": [
+            {
+                "id": str(i),
+                "class": "person",
+                "boxes": [{"frame": 0, "box": [x / 1920, 0, (x + 30) / 1920, 20 / 1080]}],
+            }
+            for i, x in enumerate((600, 650))
+        ],
+    }
+    rows = [
+        {
+            "frame": 0,
+            "region": region,
+            "image_width": 768,
+            "image_height": 432,
+            "masks": [{"bbox": [600 - region[0], 0, 630 - region[0], 20]}],
+        }
+        for region in regions[:2]
+    ]
+    rows[1]["masks"].append({"bbox": [74, 0, 104, 20], "score": 0.49})
+    assert grid_recall(clip, rows) == {
+        "boxes": 3,
+        "small_matched": 2,
+        "small_total": 2,
+        "all_matched": 2,
+        "all_total": 2,
+    }
+    assert grid_recall(clip, rows, cutoff=0.5, nms=True) == {
+        "boxes": 1,
+        "small_matched": 1,
+        "small_total": 2,
+        "all_matched": 1,
+        "all_total": 2,
+    }
 
 
 def test_raw_tiles_preserve_resolution_and_gemini_geometry(tmp_path):

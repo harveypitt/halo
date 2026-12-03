@@ -587,9 +587,10 @@ Both proposal rows apply the same 0.5 score cutoff used at ByteTrack input.
 Native Falcon completed 120 serial detections on the existing L4 without
 an endpoint configuration change. The five-clip run took 217.55 seconds
 including tracking, versus 56.09 seconds for the 512 px run. Full-frame
-native input improved large-object recall but lost every small and medium
+native upload improved large-object recall but lost every small and medium
 match on this pilot. The native draft is in
-`alive_labeler/traces/meva-native-falcon-scored/`.
+`alive_labeler/traces/meva-native-falcon-scored/`. The server resized
+these uploads before inference; see the G336 resolution audit below.
 
 | Native-draft correction | MEVA recall | <40 px | 40 to <100 px | ≥100 px | Improved / worsened fixes | Mean eligible IoU, before → after |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -638,6 +639,62 @@ small-box recall **before tracking**, from **14/93 (15.05%)** to **18/93
 bikes. The 16 untiled calls took 8.29 s in total (0.48 s median); the 64 tile
 calls took 75.42 s (1.07 s median). Full local wall time, including crop and
 tracking work, was 8.66 s versus 87.61 s. Runs were serial.
+
+#### G336 Falcon resolution audit
+
+`--falcon-native` uploads 1920 × 1080. The JSON prediction route
+passes its request-level size limit to the Falcon worker's resize function.
+The L4 launch sets the server default to 1024 px for the multipart route;
+the JSON schema separately defaults to **1536 px**, which the pilot leaves
+unset.
+
+On the first G336 frame the JSON default and explicit 1536 both used
+5,200 input tokens, consistent with **1536 × 864**. Explicit 1024 used 2,320
+tokens, consistent with **1024 × 576**. Each response reported 1920 × 1080
+because those fields describe the uploaded image, not the inference grid.
+
+The model uses 16 × 16 patches. The deployment has 256 KV pages, max batch
+size 4, and 8,192-token sequence and prefill limits. The high-resolution
+feature cache was reduced from 100 entries to 8; it stores image features,
+not detections.
+
+The archived full-frame pilot capped generation at 128 tokens; every G336
+person request returned 42 boxes, none matching at IoU ≥ 0.5. There is no
+fixed box cap in the response builder: the first-frame default-size probe
+with an 8,192-token request cap returned 605 boxes (2,992 output tokens),
+still with no person match on that frame. That single-frame probe does not
+establish why full-frame recall was poor across the clip.
+
+The 3 × 3 person-only test used all eight G336 keyframes and 768 × 432
+overlapping crops (25% of the crop on each axis; no pixel resize).
+The tiles are 48 × 27 patches, and all 72 responses used 1,312 input tokens
+(1,296 patches plus 16 other tokens). Matching uses the harness's one-to-one
+IoU ≥ 0.5 rule; small means annotated height under 40 px.
+
+| G336 person proposals, before ByteTrack | Boxes | Small people | All people |
+| --- | ---: | ---: | ---: |
+| 512 px full frame, earlier tiling control | 92 | 14/85 | 25/101 |
+| Native upload full frame, earlier pilot | 336 | 0/85 | 0/101 |
+| Earlier 2 × 2 tiles, after tile NMS | 121 | 18/85 | 32/101 |
+| Native 3 × 3 tiles, all boxes | 165 | 24/85 | 37/101 |
+| Native 3 × 3 tiles, score ≥ 0.5 | 165 | 24/85 | 37/101 |
+| Native 3 × 3 tiles, after NMS, either cutoff | 141 | 24/85 | 37/101 |
+
+The live response schema exposes no box score. As in the pilot, missing
+scores count as 1.0, so the cutoff removed none. Tile requests took 52.91 s
+in total (0.71 s median); the modeled cost including startup and probes was
+under $0.08 at $0.80 per L4-hour. No image limit or hardware change was made.
+The endpoint was paused after the run.
+
+With the endpoint resumed and `ALIVE_LABELER_FALCON_API_KEY` set, collect
+and score the tiles, then pause the endpoint. Omit `--falcon-url` to
+rescore the saved responses without calling Falcon.
+
+```bash
+python -m alive_labeler.falcon_grid --data "$HOME/halo-meva-pilot/clips.json" \
+  --falcon-url "$FALCON_URL" --tiles "$HOME/halo-falcon-grid-tiles.jsonl" \
+  --probes "$HOME/halo-falcon-grid-full-frame.jsonl"
+```
 
 #### Staged MEVA KF1 training-trace run
 
