@@ -18,6 +18,7 @@ from alive_labeler.meva import activity_anchor, extract_keyframes, load_events, 
 from alive_labeler.miss_gallery import categorize
 from alive_labeler.pilot import no_teacher_route, review_usage
 from alive_labeler.raw_benchmark import collect, stitch, tiles
+from alive_labeler.raw_benchmark import run as run_raw_benchmark
 from alive_labeler.raw_qwen import completion, decode_boxes, mean_best_iou, predict_clip
 
 BOX = [0.1, 0.1, 0.3, 0.3]
@@ -165,6 +166,41 @@ def test_native_grounding_requests_8192_output_tokens(monkeypatch):
         "choices": [{"message": {"content": "[]"}, "finish_reason": "stop"}],
         "usage": {"prompt_tokens": 100, "completion_tokens": 2},
     }
+
+
+def test_glm_benchmark_pins_baseten_and_marks_comparison_only(monkeypatch, tmp_path):
+    Image.new("RGB", (200, 100)).save(tmp_path / "frame.jpg")
+    manifest = tmp_path / "clips.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "clips": [{"id": "clip", "height": 100, "tracks": [], "frames": [{"file": "frame.jpg"}]}],
+                "classes": {"person": "human"},
+            }
+        )
+    )
+
+    def open_request(request, *, timeout):
+        body = json.loads(request.data)
+        assert body["model"] == "z-ai/glm-5.4"
+        assert body["provider"]["only"] == ["baseten"]
+        assert body["provider"]["allow_fallbacks"] is False
+        assert "enforce_distillable_text" not in body["provider"]
+        assert body["reasoning"] == {"effort": "low"}
+        return io.BytesIO(
+            b'data: {"choices":[{"delta":{"content":"[]"},"finish_reason":"stop"}]}\n\n'
+            b'data: {"choices":[],"usage":{"cost":0.01}}\n\n'
+            b"data: [DONE]\n\n"
+        )
+
+    monkeypatch.setenv("INTEL_OPENROUTER_API_KEY", "test")
+    monkeypatch.setattr("alive_labeler.raw_qwen.urlopen", open_request)
+    output = tmp_path / "results"
+    run_raw_benchmark(manifest, output, "glm", "frame", 1)
+    metadata = json.loads((output / "trace-metadata.json").read_text())
+    assert metadata["purpose"] == "comparison_only"
+    assert metadata["comparison_only"] and not metadata["training_eligible"]
+    assert json.loads((output / "metrics.json").read_text())["per_clip"]["clip"]["cost"] == 0.01
 
 
 def test_pilot_accounts_for_model_and_detector_usage_and_router_cost():

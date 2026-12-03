@@ -898,15 +898,43 @@ truncated and none produced invalid box rows. G336 accounted for 13 of
 the 14 truncations. The benchmark estimated $0.35 in clip compute and
 the endpoint was paused after both arms.
 
-OpenRouter lists `z-ai/glm-5.4` with text, image and video inputs and
-text output. The strict one-image preflight first failed because the Qwen
-price limit was too low. With the limit raised to the published GLM rates
-and both strict routing flags still enabled, OpenRouter returned HTTP
-404: the account's allowed-provider list does not overlap with the GLM
-routes. The non-strict preflight hit the same allowlist. After the access
-update, both preflights still returned that same HTTP 404 on the benchmark
-credential. Neither GLM arm ran; eligibility as a distillable teacher
-remains unverified.
+OpenRouter lists `z-ai/glm-5.4` with text, image and video inputs and text
+output. After Baseten was enabled, the one-image request still returned
+HTTP 404 with `enforce_distillable_text` and `require_parameters`: no
+eligible distillable endpoint. Without those flags, Baseten returned usable
+boxes. It requires reasoning, so the benchmark requests low reasoning
+effort within the same 8,192-token cap. Run `--model glm` with `--mode
+frame` or `--mode tile`. Both pin Baseten without fallback and use
+`bbox_2d` in XYXY order on a 0–1000 grid. The traces are comparison only
+and not training-eligible.
+
+| GLM 5.4 on Baseten | Stage | MEVA recall | <40 px | 40–<100 px | ≥100 px | Boxes | mAP50 | Stationary-ignore mAP50 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Full frame | Raw | 0/215 | 0/93 | 0/16 | 0/106 | 324 | 0.00% | 0.00% |
+| Full frame | ByteTrack | 0/215 | 0/93 | 0/16 | 0/106 | 85 | 0.00% | 0.00% |
+| Tiles | Raw | 0/215 | 0/93 | 0/16 | 0/106 | 544 | 0.00% | 0.00% |
+| Tiles | ByteTrack | 0/215 | 0/93 | 0/16 | 0/106 | 81 | 0.00% | 0.00% |
+
+No decoded box reached IoU 0.5 against any MEVA annotation, even without
+class matching. The best same-class IoUs were 0.321 full frame and 0.286
+tiled. Swapping X and Y before tile remapping did not recover any matches.
+These results are for this prompt and route.
+
+Each cell is cost / wall seconds (sum of request seconds). Costs include
+the upstream BYOK usage reported by OpenRouter.
+
+| Clip | GLM 5.4 full frame | GLM 5.4 tiles |
+|---|---:|---:|
+| G336 | $0.16867 / 110.57 (223.31) | $0.40749 / 198.83 (594.21) |
+| G339 | $0.15414 / 114.20 (209.19) | $0.12877 / 89.19 (194.44) |
+| G329 | $0.03508 / 8.82 (28.12) | $0.06228 / 25.23 (86.24) |
+| G421 | $0.07557 / 29.80 (83.99) | $0.18320 / 88.29 (253.83) |
+| G420 | $0.03085 / 3.49 (12.48) | $0.04377 / 11.38 (38.10) |
+| Total cost | $0.46431 | $0.82551 |
+
+Full frame had 8/40 invalid responses, two invalid box rows and five
+truncations. Tiles had 27/160 invalid responses, ten invalid box rows
+and nine truncations. Truncations can also count as invalid responses.
 
 ### Raw Qwen3-VL grounding
 

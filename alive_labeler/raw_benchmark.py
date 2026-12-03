@@ -18,7 +18,15 @@ from alive_labeler.pilot import GEMINI, OPENROUTER, QWEN, STRICT, TEACHER, write
 from alive_labeler.raw_qwen import completion, decode_boxes, grounding_prompt
 from alive_labeler.review import QWEN_KEYFRAME_MAX_PIXELS
 
-MODELS = {"gemini": GEMINI, "opus": "anthropic/claude-opus-5.5", "qwen": TEACHER, "qwen4b": QWEN}
+MODELS = {
+    "gemini": GEMINI,
+    "glm": "z-ai/glm-5.4",
+    "opus": "anthropic/claude-opus-5.5",
+    "qwen": TEACHER,
+    "qwen4b": QWEN,
+}
+GLM_PROVIDER = {"only": ["baseten"], "allow_fallbacks": False, "max_price": {"prompt": 1.4, "completion": 4.4}}
+GLM_REASONING = {"effort": "low"}
 QWEN4B_HOURLY_RATE = 1.0
 
 
@@ -124,18 +132,22 @@ def run(manifest, output, model, mode, budget, replay=None, *, resume=False):
     clips, classes = data["clips"], data["classes"]
     output.mkdir(parents=True, exist_ok=resume)
     local = model == "qwen4b"
+    comparison_only = model in ("gemini", "glm", "opus")
+    provider = {"glm": GLM_PROVIDER, "qwen": STRICT}.get(model)
     url = os.environ["QWEN_URL"] if local else OPENROUTER
     key = None if replay else os.environ["ALIVE_LABELER_API_KEY" if local else "INTEL_OPENROUTER_API_KEY"]
     metadata = {
         "model": MODELS[model],
-        "comparison_only": model in ("gemini", "opus"),
+        "comparison_only": comparison_only,
         "training_eligible": False,
-        "purpose": "comparison_only" if model in ("gemini", "opus") else "evaluation_only",
-        "provider": STRICT if model == "qwen" else None,
+        "purpose": "comparison_only" if comparison_only else "evaluation_only",
+        "provider": provider,
         "mode": mode,
         "max_tokens": 8192,
         "replay": bool(replay),
     }
+    if model == "glm":
+        metadata["reasoning"] = GLM_REASONING
     metadata_path = output / "trace-metadata.json"
     if resume and json.loads(metadata_path.read_text()) != metadata:
         raise ValueError("Existing benchmark metadata does not match")
@@ -154,9 +166,11 @@ def run(manifest, output, model, mode, budget, replay=None, *, resume=False):
     def complete(content):
         options = {
             "comparison_only": model == "gemini",
-            "provider": STRICT if model == "qwen" else None,
+            "provider": provider,
             "max_tokens": 8192,
         }
+        if model == "glm":
+            options["reasoning"] = GLM_REASONING
         try:
             return completion(url, key, MODELS[model], content, **options)
         except ValueError as error:

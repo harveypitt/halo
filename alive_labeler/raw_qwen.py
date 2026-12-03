@@ -93,7 +93,7 @@ def mean_best_iou(clips, predictions):
     return total / count if count else None
 
 
-def completion(url, key, model, content, *, comparison_only=False, provider=None, max_tokens=8192):
+def completion(url, key, model, content, *, comparison_only=False, provider=None, max_tokens=8192, reasoning=None):
     body = {
         "model": model,
         "messages": [{"role": "user", "content": content}],
@@ -106,6 +106,8 @@ def completion(url, key, model, content, *, comparison_only=False, provider=None
         body["reasoning"] = {"effort": "low"}
     if provider:
         body.update(provider=provider, reasoning={"enabled": False})
+    if reasoning is not None:
+        body["reasoning"] = reasoning
     request = Request(
         f"{url.rstrip('/')}/chat/completions",
         data=json.dumps(body).encode(),
