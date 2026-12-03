@@ -1,5 +1,6 @@
 import os
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from itertools import batched, zip_longest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -59,20 +60,20 @@ class ClipDetector:
 
     @modal.method()
     def detect(self, job):
-        cid, reference = job
+        cid, clip, frames = job
         started = monotonic()
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            if reference is None:
-                clip, paths, _ = clip_inputs(root, cid, None, None, None)
-                frames = [path.read_bytes() for path in paths]
-            else:
-                clip, frames = reference
-                paths = [root / f"{index}.jpg" for index in range(len(frames))]
-                for path, contents in zip(paths, frames, strict=True):
-                    path.write_bytes(contents)
+            paths = [root / f"{index}.jpg" for index in range(len(frames))]
+            for path, contents in zip(paths, frames, strict=True):
+                path.write_bytes(contents)
             raw = self.detector(paths)
-        return cid, clip, raw, frames if reference is None else [], monotonic() - started
+        return cid, clip, raw, monotonic() - started
+
+
+def local_job(root, cid):
+    clip, paths, _ = clip_inputs(root, cid, None, None, None)
+    return cid, clip, [path.read_bytes() for path in paths]
 
 
 def compare_checkpoint(cpu, clip, raw):
@@ -146,28 +147,30 @@ def main(index: str, output: str, smoke_ids: str = ""):
         if len(ids) != 2 or len(set(ids)) != 2 or any(cid not in ordered for cid in ids):
             raise ValueError("Provide two distinct eligible clips with existing CPU checkpoints")
         cpu = {cid: load(root / "detections" / f"{cid}.json") for cid in ids}
-        jobs = [(cid, (data["clip"], [Path(p).read_bytes() for p in data["frames"]])) for cid, data in cpu.items()]
+        jobs = [(cid, data["clip"], [Path(p).read_bytes() for p in data["frames"]]) for cid, data in cpu.items()]
         reserve_attempts(ledger, len(jobs))
         results = {}
-        for cid, clip, raw, _, seconds in worker.detect.map(jobs, order_outputs=False):
+        for cid, clip, raw, seconds in worker.detect.map(jobs, order_outputs=False):
             results[cid] = {**compare_checkpoint(cpu[cid], clip, raw), "worker_seconds": seconds}
         atomic_json(parity, results)
         print(results, flush=True)  # noqa: T201
         return
     if not parity.is_file() or len(load(parity)) != 2:
         raise ValueError("Compare two GPU clips with CPU checkpoints before bulk detection")
-    for chunk in batched(ordered, CONCURRENCY):
-        jobs = [(cid, None) for cid in chunk if not (root / "detections" / f"{cid}.json").is_file()]
-        if not jobs:
-            continue
-        reserved = reserve_attempts(ledger, len(jobs))
-        errors = []
-        for result in worker.detect.map(jobs, order_outputs=False, return_exceptions=True):
-            if isinstance(result, Exception):
-                errors.append(str(result))
-                continue
-            cid, clip, raw, frames, seconds = result
-            if save_detection(root, cid, clip, raw, frames):
+    with ThreadPoolExecutor(max_workers=CONCURRENCY) as pool:
+        pending = [cid for cid in ordered if not (root / "detections" / f"{cid}.json").is_file()]
+        for chunk in batched(pending, CONCURRENCY):
+            jobs = list(pool.map(lambda cid: local_job(root, cid), chunk))
+            frames = {cid: images for cid, _, images in jobs}
+            reserved = reserve_attempts(ledger, len(jobs))
+            errors = []
+            for result in worker.detect.map(jobs, order_outputs=False, return_exceptions=True):
+                if isinstance(result, Exception):
+                    errors.append(str(result))
+                    continue
+                cid, clip, raw, seconds = result
+                if not save_detection(root, cid, clip, raw, frames[cid]):
+                    continue
                 print(f"detected {cid} in {seconds:.1f}s on Modal; reserved ${reserved:.3f}", flush=True)  # noqa: T201
-        if errors:
-            raise RuntimeError(f"Modal chunk failed; completed checkpoints preserved: {errors}")
+            if errors:
+                raise RuntimeError(f"Modal chunk failed; completed checkpoints preserved: {errors}")

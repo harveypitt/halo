@@ -1236,8 +1236,9 @@ modal run -m alive_labeler.sft_modal "${args[@]}"
 ```
 
 Stop CPU detection after the comparison passes and before starting the second
-command. Modal workers fetch public MEVA sources and return keyframes and raw
-proposals. The local runner retains those keyframes and skips completed
+command. The local runner fetches public MEVA sources and uploads only the
+eight keyframes per clip. Modal workers return raw proposals without
+spending GPU time downloading the source videos. The runner skips completed
 checkpoints. It reserves an estimated maximum compute cost per attempt in
 `modal-budget.json`; this is not the Modal invoice.
 
