@@ -576,6 +576,41 @@ only proposals without a same-class accepted box at IoU ≥ 0.5, and returns
 the numbered crop. Existing IDs and tracks stay unchanged; the correction
 runner does not rerun ByteTrack on the edited draft.
 
+| Falcon input | Stage | MEVA recall | <40 px | 40 to <100 px | ≥100 px |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 512 px | Before ByteTrack | 36.74% (79/215) | 14/93 | 12/16 | 53/106 |
+| 512 px | After ByteTrack | 31.63% (68/215) | 14/93 | 11/16 | 43/106 |
+| Native | Before ByteTrack | 30.23% (65/215) | 0/93 | 0/16 | 65/106 |
+| Native | After ByteTrack | 26.98% (58/215) | 0/93 | 0/16 | 58/106 |
+
+Both proposal rows apply the same 0.5 score cutoff used at ByteTrack input.
+Native Falcon completed 120 serial detections on the existing L4 without
+an endpoint configuration change. The five-clip run took 217.55 seconds
+including tracking, versus 56.09 seconds for the 512 px run. Full-frame
+native input improved large-object recall but lost every small and medium
+match on this pilot. The native draft is in
+`alive_labeler/traces/meva-native-falcon-scored/`.
+
+| Native-draft correction | MEVA recall | <40 px | 40 to <100 px | ≥100 px | Improved / worsened fixes | Mean eligible IoU, before → after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Gemini Neon, no zoom | 46.98% (101/215) | 12/93 | 12/16 | 77/106 | 8 / 0 | 0.5475 → 0.7500 |
+| Gemini Neon, zoom | 47.44% (102/215) | 12/93 | 12/16 | 78/106 | 12 / 0 | 0.6218 → 0.7233 |
+| Strict Qwen3.8 27B, no zoom | 33.49% (72/215) | 3/93 | 7/16 | 62/106 | 22 / 30 | 0.6772 → 0.6256 |
+| Strict Qwen3.8 27B, zoom | 30.23% (65/215) | 2/93 | 5/16 | 58/106 | 1 / 4 | 0.5347 → 0.4008 |
+
+All arms started from the same 58-match native draft. Correction recall
+includes crop proposals and model edits, not another tracking pass. Gemini
+used zoom 13 times (25 Falcon requests); Qwen used it nine times (12 Falcon
+requests). Qwen's zoom run had 19 invalid final responses, compared with none
+without zoom, so the result does not isolate Falcon crop quality. Gemini
+gained one large-object match with zoom and no small-object matches.
+
+The Gemini arms are comparison only. The no-zoom run cost $1.24318, plus
+$0.08770 for an initial attempt stopped by the projected-spend guard. Gemini
+with zoom cost $1.56510. Both Qwen arms together cost $0.10463. These charges
+include BYOK inference and exclude Falcon compute. The Falcon endpoint was
+paused after the experiments.
+
 #### Inspect missed annotations
 
 To inspect the Gemini misses, run the gallery on the scored replay. The HTML
