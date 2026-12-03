@@ -993,6 +993,79 @@ $1 per A10G-hour, including startup and idle time while the routed
 calls ran. The endpoint finished paused. Total estimated and reported
 cost was at most $0.602.
 
+#### Fifty-row review and activity trial
+
+The frame-and-contact-sheet run had no frame-only control, so it does
+not isolate the effect of the contact sheet. It improved precision
+without increasing MEVA recall. This trial builds 50 SFT rows total
+and measures what correct review decisions could recover before
+training a model.
+
+The trial takes every fifteenth source from the staged list, for ten
+MEVA KF1 clips disjoint from the five pilot clips and the 20 hand-label
+clips. It runs RT-DETRv2 on the same 4 × 4 upscaled tiles at 0.01 and
+uses ByteTrack without the eight-track cap. Rows sample across box
+heights and clips within each decision type.
+
+- **Keep:** A proposal track has an IoU ≥ 0.5 anchor and its boxes
+  on frames with mapped annotations are all at least 0.75 IoU.
+- **Fix:** A proposal track has an anchor, but a box visibly overlaps
+  its annotation at less than 0.75 IoU. The answer corrects one box to
+  the MEVA coordinates on the integer 0–1000 grid, preferring fixes
+  that can recover a missed match.
+- **Remove:** No MEVA match and no near overlap with a same-class
+  annotation. Strict Qwen3.8-27B must also say none of the crops shows
+  a person, vehicle, or bike. Visible and uncertain objects stay out
+  of these rows, including parked cars absent from MEVA.
+- **Activity:** The answer gives MEVA activity IDs, displayed actor IDs
+  and inclusive keyframe ranges. An activity drops out when any of its
+  actors lacks a one-to-one track match. A clip with annotated events
+  but no mapped ones does not become a negative example.
+
+The pilot oracle applies the same decisions to uncapped tracks and
+compares observation recall and precision with plain RT-DETR at both
+thresholds. It also scores activity F1 and exact-actor F1. It can
+correct an existing box but cannot add a missed detection or recover a
+track that ByteTrack dropped. This is a ceiling for these rules, not
+a trained-model result. Fully labeling the separate 20 clips, including
+parked cars, would give a better reference for false-positive scoring.
+
+```bash
+python -m alive_labeler.sft_trial \
+  --sources "$HOME/halo-meva-training-150/sources.txt" \
+  --pilot "$HOME/halo-meva-pilot/clips.json" \
+  --pilot-detector-results "$HOME/halo-two-detector-results/teacher" \
+  --output "$HOME/halo-trace-share/sft-trial"
+```
+
+The local output contains the Halo `conversation` and `tools` JSONL
+columns, the sample gallery, metrics, and the verification ledger.
+Only the removal check uses OpenRouter. No dedicated endpoint or
+GPU training job is needed to run this trial.
+
+On the five pilot clips, box fixes recovered five matches: two under
+40 px and three at least 100 px. Oracle recall was still below either
+untracked RT-DETR baseline.
+
+| Pilot stage | Recall | Precision | <40 px | 40–<100 px | ≥100 px |
+|---|---:|---:|---:|---:|---:|
+| Plain RT-DETR, 0.01 | 179/215 (83.26%) | 0.54% | 62/93 | 16/16 | 101/106 |
+| Plain RT-DETR, 0.25 | 154/215 (71.63%) | 8.86% | 46/93 | 15/16 | 93/106 |
+| ByteTrack, uncapped | 115/215 (53.49%) | 10.43% | 24/93 | 14/16 | 77/106 |
+| Oracle review | 120/215 (55.81%) | 13.56% | 26/93 | 14/16 | 80/106 |
+
+The activity oracle reached 76.19% type-by-keyframe F1 and 60.76%
+exact-actor F1. Twelve of the 18 annotated activities lacked a
+complete actor mapping.
+
+The ten training clips yielded 50 rows: two keep, 26 fix, 14 remove,
+and eight activity. Ten track rows covered boxes under 40 px. The
+candidate counts include 108 excluded or unclear tracks and 195
+unmatched tracks not sent to the teacher after the removal quota filled.
+Eighteen of 32 annotated training activities lacked a complete actor
+mapping. The trial used 174 strict checks across training and pilot
+at a reported cost of $0.00283. No fine-tuning was run.
+
 #### Staged MEVA KF1 training-trace run
 
 The local source list is `$HOME/halo-meva-training-150/sources.txt`. It contains

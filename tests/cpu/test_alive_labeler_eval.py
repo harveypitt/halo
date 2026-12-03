@@ -22,6 +22,7 @@ from alive_labeler.pilot import no_teacher_route, review_usage
 from alive_labeler.raw_benchmark import collect, stitch, tiles
 from alive_labeler.raw_benchmark import run as run_raw_benchmark
 from alive_labeler.raw_qwen import completion, decode_boxes, mean_best_iou, predict_clip
+from alive_labeler.sft_trial import activity_targets, apply_targets, balanced, empty_answer, halo_row, track_targets
 from alive_labeler.tile_sweep import (
     local_box,
     pad_for_stride,
@@ -613,6 +614,64 @@ def test_track_activity_uses_two_images_and_scores_fixes(tmp_path):
     assert box_metrics([clip], {"a": result["kept"]})["<40"]["precision"] == 1
     with pytest.raises(ValueError, match="track decision"):
         review_answer('{"decision":"fix_box","frame":1,"box":[100,100,300,300]}', tracks[0])
+
+
+def test_sft_trial_corrects_a_missed_box_and_preserves_unverified_tracks():
+    truth = track("gt", 0, 1)
+    mixed = track("T1", 0)
+    mixed["boxes"].append(track("T1", 1, box=[0.22, 0.1, 0.42, 0.3])["boxes"][0])
+    unmatched = track("T2", 0, box=OTHER)
+    tracks = [mixed, unmatched]
+    clip = {"id": "clip", "tracks": [truth], "height": 100}
+    outcomes, mapping = track_targets(clip, tracks)
+    assert mapping == {"T1": "gt"}
+    assert outcomes == {
+        "T1": ("fix_box", {"decision": "fix_box", "frame": 1, "box": [100, 100, 300, 300]}),
+        "T2": ("verify_empty", None),
+    }
+    assert box_metrics([clip], {"clip": tracks})["overall"]["recall"] == 0.5
+    fixed = apply_targets(tracks, outcomes)
+    assert box_metrics([clip], {"clip": fixed})["overall"]["recall"] == 1
+    assert fixed[0]["boxes"][1]["box"] == BOX
+    assert fixed[1] == unmatched
+    assert empty_answer(" No\n")
+    assert not empty_answer("yes")
+    with pytest.raises(ValueError, match="yes or no"):
+        empty_answer("not sure")
+
+
+def test_sft_trial_preserves_activity_gaps_and_exports_inline_images(tmp_path):
+    event = {"type": "person_rides_bicycle", "actor_track_ids": ["gt"], "evidence_frames": [0, 1, 3]}
+    ungrounded = {**event, "actor_track_ids": ["gt", "missing"]}
+    targets, dropped = activity_targets([event, ungrounded], {"T1": "gt"})
+    assert dropped == 1
+    assert targets == [
+        {"type": event["type"], "actor_track_ids": ["T1"], "start": 0, "end": 1},
+        {"type": event["type"], "actor_track_ids": ["T1"], "start": 3, "end": 3},
+    ]
+    paths = [tmp_path / name for name in ("frame.jpg", "sheet.jpg")]
+    for path, color in zip(paths, ("navy", "red"), strict=True):
+        Image.new("RGB", (64, 48), color).save(path)
+    row = halo_row("Label the activity", paths, targets)
+    assert json.loads(row["tools"]) == []
+    user, assistant = json.loads(row["conversation"])
+    assert [user["role"], assistant["role"]] == ["user", "assistant"]
+    assert json.loads(assistant["content"]) == targets
+    parts = user["content"]
+    assert [part["type"] for part in parts] == ["text", "image", "image"]
+    assert [base64.b64decode(part["image"].split(",", 1)[1]) for part in parts[1:]] == [
+        path.read_bytes() for path in paths
+    ]
+
+
+def test_sft_trial_interleaves_sizes_before_repeating_a_band():
+    rows = [
+        {"band": "<40", "clip": "a"},
+        {"band": "<40", "clip": "b"},
+        {"band": "40–<100", "clip": "a"},
+        {"band": "≥100", "clip": "a"},
+    ]
+    assert {row["band"] for row in balanced(rows)[:3]} == {"<40", "40–<100", "≥100"}
 
 
 def test_event_scoring_ignores_unannotated_frames_and_keeps_gaps(tmp_path):
