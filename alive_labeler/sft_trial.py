@@ -4,10 +4,15 @@ import json
 import os
 import re
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from functools import cached_property, partial
 from html import escape
+from itertools import batched
 from math import isfinite
 from pathlib import Path
+from threading import Lock
+
+from PIL import Image, ImageDraw, ImageOps
 
 from alive_labeler.budget import openrouter_cost
 from alive_labeler.detector_review import MEVA_CLASSES
@@ -16,12 +21,12 @@ from alive_labeler.metrics import IOU_THRESHOLD, iou, score_events
 from alive_labeler.meva import Source, prepare_pilot
 from alive_labeler.pilot import OPENROUTER, STRICT, TEACHER, write_json
 from alive_labeler.raw_benchmark import tracked
-from alive_labeler.raw_qwen import completion
+from alive_labeler.raw_qwen import completion, decode_json
 from alive_labeler.taxonomy import ACTIVITIES
-from alive_labeler.track_activity import actor_events, area, ask, box_metrics, overview, sheet, track_weights
+from alive_labeler.track_activity import actor_events, area, ask, box_metrics, overview, pixels, sheet, track_weights
 
 KINDS = ("keep", "fix_box", "remove")
-LOOSE_IOU = 0.75
+BATCH_SIZE = 64
 
 
 def load(path):
@@ -65,44 +70,48 @@ def track_targets(clip, tracks):
     cid = clip["id"]
     weights = track_weights({cid: clip["tracks"]}, {cid: tracks})
     truth = {track["id"]: track for track in clip["tracks"]}
-    mapping, used = {}, set()
+    mapping, box_mapping, used = {}, {}, set()
     for ((_, pred), (_, actual)), _ in sorted(weights.items(), key=lambda item: (-item[1], item[0])):
+        box_mapping.setdefault(pred, actual)
         if pred not in mapping and actual not in used:
             mapping[pred] = actual
             used.add(actual)
+    by_frame = defaultdict(list)
+    for candidate in truth.values():
+        for row in candidate["boxes"]:
+            by_frame[candidate["class"], row["frame"]].append(row["box"])
     outcomes = {}
     for track in tracks:
         tid = track["id"]
-        if tid not in mapping:
+        if tid not in box_mapping:
             overlaps_annotation = any(
-                iou(row["box"], box["box"]) >= 0.10
-                for candidate in truth.values()
-                if candidate["class"] == track["class"]
+                iou(row["box"], box) >= 0.10
                 for row in track["boxes"]
-                for box in candidate["boxes"]
-                if row["frame"] == box["frame"]
+                for box in by_frame[track["class"], row["frame"]]
             )
             outcomes[tid] = ("unclear" if overlaps_annotation else "verify_empty", None)
             continue
-        actual = {row["frame"]: row["box"] for row in truth[mapping[tid]]["boxes"]}
+        actual = {row["frame"]: row["box"] for row in truth[box_mapping[tid]]["boxes"]}
         alternatives = [
             (iou(row["box"], actual[row["frame"]]), row["frame"], actual[row["frame"]])
             for row in track["boxes"]
             if row["frame"] in actual
         ]
+        enough_frames = 4 * sum(overlap >= IOU_THRESHOLD for overlap, _, _ in alternatives) >= 3 * len(track["boxes"])
+        if enough_frames and all(overlap >= IOU_THRESHOLD for overlap, _, _ in alternatives):
+            outcomes[tid] = ("keep", {"decision": "keep"})
+            continue
         fixes = []
         for overlap, frame, box in alternatives:
             coords = quantize(box)
-            if coords[0] >= coords[2] or coords[1] >= coords[3] or not 0 < overlap < LOOSE_IOU:
+            if coords[0] >= coords[2] or coords[1] >= coords[3]:
                 continue
             improved = iou(box, [x / 1000 for x in coords])
             if improved > overlap:
-                fixes.append((overlap >= IOU_THRESHOLD, overlap, frame, coords))
+                fixes.append((overlap, frame, coords))
         if fixes:
-            _, _, frame, coords = min(fixes)
+            _, frame, coords = min(fixes)
             outcomes[tid] = ("fix_box", {"decision": "fix_box", "frame": frame, "box": coords})
-        elif all(overlap >= LOOSE_IOU for overlap, _, _ in alternatives):
-            outcomes[tid] = ("keep", {"decision": "keep"})
         else:
             outcomes[tid] = ("unclear", None)
     return outcomes, mapping
@@ -227,12 +236,42 @@ def empty_answer(value):
     return answer == "no"
 
 
+def empty_indices(value, count):
+    answer = decode_json(value)
+    if (
+        not isinstance(answer, list)
+        or any(type(index) is not int or not 1 <= index <= count for index in answer)
+        or len(set(answer)) != len(answer)
+    ):
+        raise ValueError("Expected distinct crop numbers from the sheet")
+    return answer
+
+
+def singleton_sheet(image, tracks, path):
+    cell, columns, header = 112, 8, 20
+    canvas = Image.new("RGB", (cell * columns, (cell + header) * ((len(tracks) + columns - 1) // columns)), "#181818")
+    draw = ImageDraw.Draw(canvas)
+    for index, track in enumerate(tracks):
+        x, y = (index % columns) * cell, (index // columns) * (cell + header)
+        left, top, right, bottom = pixels(track["boxes"][0]["box"], image)
+        dx, dy = max(3, (right - left) // 5), max(3, (bottom - top) // 5)
+        crop = image.crop(
+            (max(0, left - dx), max(0, top - dy), min(image.width, right + dx), min(image.height, bottom + dy))
+        )
+        tile = ImageOps.contain(crop, (cell, cell))
+        canvas.paste(tile, (x + (cell - tile.width) // 2, y + header))
+        draw.text((x + 4, y + 3), str(index + 1), fill="white")
+    canvas.save(path, quality=91)
+    return path
+
+
 class Verifier:
     def __init__(self, budget, root):
         self.budget = budget
         self.root = root
         self.spent = 0.0
         self.counts = Counter()
+        self.lock = Lock()
         self.ledger = root / "verification.jsonl"
         self.cached = {}
         if self.ledger.exists():
@@ -241,39 +280,58 @@ class Verifier:
                 self.cached[record["images"][0]] = record
                 self.spent += openrouter_cost(record.get("usage") or {}) or 0
         self.complete = partial(
-            completion, OPENROUTER, os.environ["INTEL_OPENROUTER_API_KEY"], TEACHER, provider=STRICT, max_tokens=32
+            completion, OPENROUTER, os.environ["INTEL_OPENROUTER_API_KEY"], TEACHER, provider=STRICT
         )
 
-    def send(self, content):
-        if self.spent >= self.budget:
-            raise RuntimeError("Router verification budget reached")
-        response = self.complete(content)
+    def send(self, content, max_tokens):
+        with self.lock:
+            if self.spent >= self.budget:
+                raise RuntimeError("Router verification budget reached")
+        response = self.complete(content, max_tokens=max_tokens)
         cost = openrouter_cost(response.get("usage") or {})
         if cost is None or not isfinite(cost) or cost < 0:
             raise RuntimeError("OpenRouter did not report a valid verification cost")
-        self.spent += cost
+        with self.lock:
+            self.spent += cost
         return response
+
+    def record(self, path, prompt, parse, max_tokens):
+        key = str(path.relative_to(self.root))
+        record = self.cached.get(key)
+        if record is None:
+            record = ask(partial(self.send, max_tokens=max_tokens), prompt, (path,), parse, self.root)
+            with self.lock:
+                with self.ledger.open("a") as out:
+                    out.write(json.dumps(record) + "\n")
+                self.cached[key] = record
+        return record
 
     def __call__(self, path):
         prompt = (
             "Is there any person, vehicle (including a parked car), or bike in any crop in this sheet? "
             "Look at every crop. If you are unsure, answer yes. Answer only yes or no."
         )
-        key = str(path.relative_to(self.root))
-        record = self.cached.get(key)
-        if record is None:
-            record = ask(self.send, prompt, (path,), empty_answer, self.root)
-            with self.ledger.open("a") as out:
-                out.write(json.dumps(record) + "\n")
-            self.cached[key] = record
+        record = self.record(path, prompt, empty_answer, 32)
         kind = "empty" if record.get("answer") is True else "visible" if record.get("answer") is False else "unclear"
         self.counts[kind] += 1
         return kind == "empty"
 
+    def batch(self, job):
+        path, tracks = job
+        prompt = (
+            f"Review each of the {len(tracks)} numbered crops independently. For each crop ask: "
+            "Is there any person, vehicle (including a parked car), or bike in this crop? "
+            "Return only a JSON list of the numbers whose answer is definitely no. "
+            "Omit a number if any of those objects is present or if you are unsure. Do not report blank grid cells."
+        )
+        record = self.record(path, prompt, partial(empty_indices, count=len(tracks)), 384)
+        return tracks, record.get("answer")
+
 
 def collect(clip, frames, raw, directory):
     directory.mkdir(parents=True, exist_ok=True)
-    tracks = [{**track, "id": f"T{index}"} for index, track in enumerate(tracked(raw, len(frames)), start=1)]
+    linked = tracked(raw, len(frames), preserve_unmatched=True)
+    tracks = [{**track, "id": f"T{index}"} for index, track in enumerate(linked, start=1)]
     outcomes, mapping = track_targets(clip, tracks)
     candidates = [
         {
@@ -354,9 +412,32 @@ def oracle(contexts, verify):
     raw = {cid: context["raw"] for cid, context in contexts.items()}
     inputs, predictions, activities, actors = {}, {}, {}, {}
     for cid, context in contexts.items():
+        singles = defaultdict(list)
         for row in context["candidates"]:
             if context["outcomes"][row["track"]["id"]][0] == "verify_empty":
-                verify_candidate(row, context, verify)
+                track = row["track"]
+                if len(track["boxes"]) == 1:
+                    singles[track["boxes"][0]["frame"]].append(track)
+                else:
+                    verify_candidate(row, context, verify)
+        jobs = []
+        for frame, tracks in singles.items():
+            with Image.open(context["frames"][frame]) as source:
+                image = source.convert("RGB")
+            for index, group in enumerate(batched(tracks, BATCH_SIZE)):
+                path = context["directory"] / f"verify-{frame}-{index}.jpg"
+                jobs.append((singleton_sheet(image, group, path), group))
+        with ThreadPoolExecutor(max_workers=12) as pool:
+            for tracks, answer in pool.map(verify.batch, jobs):
+                if answer is None:
+                    verify.counts["unclear"] += len(tracks)
+                else:
+                    verify.counts["empty"] += len(answer)
+                    verify.counts["not_selected"] += len(tracks) - len(answer)
+                for index, track in enumerate(tracks, start=1):
+                    context["outcomes"][track["id"]] = (
+                        ("remove", {"decision": "remove"}) if answer and index in answer else ("unclear", None)
+                    )
         inputs[cid] = context["tracks"]
         predictions[cid] = apply_targets(inputs[cid], context["outcomes"])
         activities[cid] = [
@@ -387,6 +468,23 @@ def counts(contexts):
         "activities_dropped": sum(context["dropped_activities"] for context in contexts.values()),
         "activities_annotated": sum(len(context["clip"]["events"]) for context in contexts.values()),
     }
+
+
+def review_volume(contexts):
+    result = {}
+    for cid, context in contexts.items():
+        tracks = context["tracks"]
+        singles = Counter(track["boxes"][0]["frame"] for track in tracks if len(track["boxes"]) == 1)
+        multi = len(tracks) - sum(singles.values())
+        batches = {str(n): multi + sum((count + n - 1) // n for count in singles.values()) for n in (16, BATCH_SIZE)}
+        result[cid] = {
+            "proposals": len(context["raw"]),
+            "singleton_tracks": sum(singles.values()),
+            "multi_box_tracks": multi,
+            "one_track_calls": len(tracks),
+            "batched_calls": batches,
+        }
+    return result
 
 
 def gallery(root, rows):
@@ -421,6 +519,7 @@ def main():
     parser.add_argument("--pilot", type=Path, required=True)
     parser.add_argument("--pilot-detector-results", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--source-cache", type=Path, help="Reuse prepared clip manifests and RT-DETR proposals")
     parser.add_argument("--budget", type=float, default=1.90)
     args = parser.parse_args()
     if not 0 < args.budget <= 1.90:
@@ -432,7 +531,7 @@ def main():
     detector = Detector()
     train = {}
     for cid in ids:
-        folder = root / "source" / cid
+        folder = (args.source_cache or root / "source") / cid
         manifest = folder / "clips.json"
         if not manifest.exists():
             prepare_pilot(folder, sources=[Source(cid)])
@@ -452,6 +551,7 @@ def main():
         "sources": ids,
         "training": counts(train),
         "training_verification": dict(verify.counts),
+        "training_review_volume": review_volume(train),
         "rows": dict(Counter(row["kind"] for row in rows)),
         "row_size_bands": {kind: dict(Counter(row["band"] for row in rows if row["kind"] == kind)) for kind in KINDS},
     }
@@ -463,6 +563,7 @@ def main():
         frames = [args.pilot.parent / row["file"] for row in clip["frames"]]
         test[cid] = collect(clip, frames, raw, root / "oracle" / cid)
     report["pilot"] = oracle(test, verify)
+    report["pilot_review_volume"] = review_volume(test)
     report["pilot_candidates"] = counts(test)
     report.update(verification=dict(verify.counts), router_usd=verify.spent)
     write_json(root / "metrics.json", report)

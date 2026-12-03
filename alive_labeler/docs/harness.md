@@ -1004,19 +1004,22 @@ training a model.
 The trial takes every fifteenth source from the staged list, for ten
 MEVA KF1 clips disjoint from the five pilot clips and the 20 hand-label
 clips. It runs RT-DETRv2 on the same 4 × 4 upscaled tiles at 0.01 and
-uses ByteTrack without the eight-track cap. Rows sample across box
-heights and clips within each decision type.
+uses ByteTrack without the eight-track cap. ByteTrack groups proposals
+but does not filter them: any proposal it does not associate becomes
+a single-box track. Rows sample across box heights and clips.
 
-- **Keep:** A proposal track has an IoU ≥ 0.5 anchor and its boxes
-  on frames with mapped annotations are all at least 0.75 IoU.
-- **Fix:** A proposal track has an anchor, but a box visibly overlaps
-  its annotation at less than 0.75 IoU. The answer corrects one box to
-  the MEVA coordinates on the integer 0–1000 grid, preferring fixes
-  that can recover a missed match.
+- **Keep:** At least 75% of a track's frames match its MEVA track at
+  IoU ≥ 0.5, and no frame with a mapped annotation falls below 0.5.
+- **Fix:** Otherwise, a track with a MEVA anchor gets the coordinates
+  for its worst correctable frame on the integer 0–1000 grid. Tracks
+  with no usable correction stay out of the training rows.
 - **Remove:** No MEVA match and no near overlap with a same-class
   annotation. Strict Qwen3.8-27B must also say none of the crops shows
-  a person, vehicle, or bike. Visible and uncertain objects stay out
-  of these rows, including parked cars absent from MEVA.
+  a person, vehicle, or bike. The prompt treats parked cars absent
+  from MEVA as vehicles and tells the teacher not to mark uncertain
+  crops empty. The pilot
+  oracle checks singleton crops in numbered batches; it retains all
+  crops not explicitly reported empty, including invalid replies.
 - **Activity:** The answer gives MEVA activity IDs, displayed actor IDs
   and inclusive keyframe ranges. An activity drops out when any of its
   actors lacks a one-to-one track match. A clip with annotated events
@@ -1025,8 +1028,8 @@ heights and clips within each decision type.
 The pilot oracle applies the same decisions to uncapped tracks and
 compares observation recall and precision with plain RT-DETR at both
 thresholds. It also scores activity F1 and exact-actor F1. It can
-correct an existing box but cannot add a missed detection or recover a
-track that ByteTrack dropped. This is a ceiling for these rules, not
+correct an existing box but cannot add a detection absent from the
+raw proposals. This is a ceiling for these rules, not
 a trained-model result. Fully labeling the separate 20 clips, including
 parked cars, would give a better reference for false-positive scoring.
 
@@ -1035,7 +1038,8 @@ python -m alive_labeler.sft_trial \
   --sources "$HOME/halo-meva-training-150/sources.txt" \
   --pilot "$HOME/halo-meva-pilot/clips.json" \
   --pilot-detector-results "$HOME/halo-two-detector-results/teacher" \
-  --output "$HOME/halo-trace-share/sft-trial"
+  --source-cache "$HOME/halo-trace-share/sft-trial/source" \
+  --output "$HOME/halo-trace-share/sft-trial-preserved"
 ```
 
 The local output contains the Halo `conversation` and `tools` JSONL
@@ -1043,28 +1047,50 @@ columns, the sample gallery, metrics, and the verification ledger.
 Only the removal check uses OpenRouter. No dedicated endpoint or
 GPU training job is needed to run this trial.
 
-On the five pilot clips, box fixes recovered five matches: two under
-40 px and three at least 100 px. Oracle recall was still below either
-untracked RT-DETR baseline.
+Tracking retained all 33,330 pilot proposals. Review gained three
+matches over the 0.01 detector: one under 40 px and two at least 100 px.
+Size-band cells give recall counts and precision; recall uses the
+annotation height, and precision uses the proposal height.
 
-| Pilot stage | Recall | Precision | <40 px | 40–<100 px | ≥100 px |
+| Pilot stage | Overall recall | Overall precision | <40 px | 40–<100 px | ≥100 px |
 |---|---:|---:|---:|---:|---:|
-| Plain RT-DETR, 0.01 | 179/215 (83.26%) | 0.54% | 62/93 | 16/16 | 101/106 |
-| Plain RT-DETR, 0.25 | 154/215 (71.63%) | 8.86% | 46/93 | 15/16 | 93/106 |
-| ByteTrack, uncapped | 115/215 (53.49%) | 10.43% | 24/93 | 14/16 | 77/106 |
-| Oracle review | 120/215 (55.81%) | 13.56% | 26/93 | 14/16 | 80/106 |
+| Plain RT-DETR, 0.01 | 179/215 (83.26%) | 0.54% | 62/93; 0.44% | 16/16; 0.39% | 101/106; 0.71% |
+| Plain RT-DETR, 0.25 | 154/215 (71.63%) | 8.86% | 46/93; 5.10% | 15/16; 6.44% | 93/106; 16.14% |
+| ByteTrack, all proposals | 179/215 (83.26%) | 0.54% | 62/93; 0.44% | 16/16; 0.39% | 101/106; 0.71% |
+| Oracle review | 182/215 (84.65%) | 1.15% | 63/93; 0.89% | 16/16; 0.68% | 103/106; 1.85% |
 
-The activity oracle reached 76.19% type-by-keyframe F1 and 60.76%
-exact-actor F1. Twelve of the 18 annotated activities lacked a
-complete actor mapping.
+Pilot targets were 101 keep, 12 fix, 17,369 remove and 14,922
+unclear. Activity F1 reached 92.41% by type and keyframe and 82.59%
+with exact actors. Four of 18 activities lacked a complete actor mapping.
 
-The ten training clips yielded 50 rows: two keep, 26 fix, 14 remove,
-and eight activity. Ten track rows covered boxes under 40 px. The
-candidate counts include 108 excluded or unclear tracks and 195
-unmatched tracks not sent to the teacher after the removal quota filled.
-Eighteen of 32 annotated training activities lacked a complete actor
-mapping. The trial used 174 strict checks across training and pilot
-at a reported cost of $0.00283. No fine-tuning was run.
+The ten training clips yielded 50 rows: 14 keep, 13 fix, 13 remove
+and 10 activity. Eleven track rows covered boxes under 40 px. The
+training pool contained 94 keep, 19 fix, 14 remove, 2,754 unclear and
+72,072 unchecked removal candidates. Thirteen of 32 annotated training
+activities lacked complete actor mappings. Removal targets are teacher
+judgments, not verified negatives: a gallery example includes a crop
+touching the edge of a visible car. No fine-tuning was run.
+
+| Pilot clip | Tracks / individual calls | 16 singleton crops per call | 64 singleton crops per call |
+|---|---:|---:|---:|
+| G336 | 9,259 | 648 | 217 |
+| G339 | 10,191 | 689 | 213 |
+| G329 | 4,298 | 276 | 76 |
+| G421 | 4,486 | 316 | 106 |
+| G420 | 4,170 | 267 | 73 |
+
+Batch counts group singletons by keyframe and leave multi-box tracks
+in individual calls. The training clips span 3,724–11,047 individual
+calls each; `metrics.json` gives both estimates for each clip. The
+oracle used 645 strict teacher requests, including 493 singleton
+batches, for $0.23694. The teacher only checked for empty crops.
+
+A live base Qwen 4B check on the same 16 G336 singleton inputs used
+19,663 prompt and 199 completion tokens individually (16 valid replies).
+One batched call used 1,656 prompt and 176 completion tokens, but
+returned 17 entries for 16 crops and was invalid. The token savings
+do not establish a usable review method. The check added about $0.04
+of A10G time, including startup.
 
 #### Staged MEVA KF1 training-trace run
 

@@ -19,10 +19,19 @@ from alive_labeler.metrics import score, score_events, track_motion
 from alive_labeler.meva import activity_anchor, extract_keyframes, load_events, load_tracks, video_dimensions
 from alive_labeler.miss_gallery import categorize
 from alive_labeler.pilot import no_teacher_route, review_usage
-from alive_labeler.raw_benchmark import collect, stitch, tiles
+from alive_labeler.raw_benchmark import collect, stitch, tiles, tracked
 from alive_labeler.raw_benchmark import run as run_raw_benchmark
 from alive_labeler.raw_qwen import completion, decode_boxes, mean_best_iou, predict_clip
-from alive_labeler.sft_trial import activity_targets, apply_targets, balanced, empty_answer, halo_row, track_targets
+from alive_labeler.sft_trial import (
+    activity_targets,
+    apply_targets,
+    balanced,
+    empty_answer,
+    empty_indices,
+    halo_row,
+    review_volume,
+    track_targets,
+)
 from alive_labeler.tile_sweep import (
     local_box,
     pad_for_stride,
@@ -638,6 +647,39 @@ def test_sft_trial_corrects_a_missed_box_and_preserves_unverified_tracks():
     assert not empty_answer("yes")
     with pytest.raises(ValueError, match="yes or no"):
         empty_answer("not sure")
+
+
+def test_preserving_bytetrack_inputs_keeps_duplicate_and_low_score_boxes():
+    raw = [
+        track("a", 0, confidence=0.99),
+        track("b", 1, confidence=0.99),
+        track("c", 0, box=OTHER, confidence=0.01),
+        track("d", 0, box=OTHER, confidence=0.01),
+        track("e", 2, box=OTHER, confidence=0.01),
+    ]
+    grouped = tracked(raw, 3, preserve_unmatched=True)
+    original = [prediction["boxes"][0] for prediction in raw]
+    assert sorted(row["score"] for prediction in grouped for row in prediction["boxes"]) == [0.01] * 3 + [0.99] * 2
+    assert sorted(json.dumps(row) for prediction in grouped for row in prediction["boxes"]) == sorted(
+        json.dumps(row) for row in original
+    )
+    assert [prediction["boxes"] for prediction in grouped if len(prediction["boxes"]) == 2] == [original[:2]]
+    volume = review_volume({"clip": {"tracks": grouped, "raw": raw}})["clip"]
+    assert volume["one_track_calls"] == 4
+    assert volume["batched_calls"]["16"] == 3
+
+
+def test_sft_trial_keep_threshold_and_fragmented_gt_ids():
+    truth = track("gt", 0, 1, 2, 4)
+    mostly_good = track("T1", 0, 1, 2, 3, box=[0.15, 0.1, 0.35, 0.3])
+    fragment = track("T2", 4)
+    outcomes, actors = track_targets({"id": "clip", "tracks": [truth]}, [mostly_good, fragment])
+    assert outcomes == {tid: ("keep", {"decision": "keep"}) for tid in ("T1", "T2")}
+    assert actors == {"T1": "gt"}
+    assert empty_indices("[1, 3]", 3) == [1, 3]
+    for invalid in ("[1, 1]", "[true]", "[4]", "null"):
+        with pytest.raises(ValueError, match="distinct crop numbers"):
+            empty_indices(invalid, 3)
 
 
 def test_sft_trial_preserves_activity_gaps_and_exports_inline_images(tmp_path):

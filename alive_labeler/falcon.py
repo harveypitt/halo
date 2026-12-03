@@ -97,12 +97,13 @@ def tiled_detect(image, prompt, detector):
     return kept
 
 
-def byte_track(frames):
+def byte_track(frames, *, preserve_unmatched=False):
     import numpy as np  # noqa: PLC0415
     from supervision import ByteTrack, Detections  # noqa: PLC0415
 
     tracker = ByteTrack()
     tracks = defaultdict(list)
+    singletons = []
     for frame, observations in enumerate(frames):
         detections = Detections(
             xyxy=np.asarray([item["box"] for item in observations], dtype=float).reshape(-1, 4),
@@ -113,6 +114,10 @@ def byte_track(frames):
         if len(matched):
             for track, index in zip(matched.tracker_id, matched.data["index"], strict=True):
                 tracks[int(track)].append({"frame": frame, **observations[index]})
+        if preserve_unmatched:
+            used = set(matched.data.get("index", ()))
+            singletons.extend({"frame": frame, **row} for index, row in enumerate(observations) if index not in used)
+    tracks.update({-index: [row] for index, row in enumerate(singletons, start=1)})
     return tracks
 
 

@@ -71,7 +71,7 @@ def stitch(groups, width, height, *, use_confidence=False):
     return [track for _, track in kept]
 
 
-def tracked(raw, frame_count):
+def tracked(raw, frame_count, *, preserve_unmatched=False):
     groups = defaultdict(lambda: [[] for _ in range(frame_count)])
     for track in raw:
         row = track["boxes"][0]
@@ -79,7 +79,7 @@ def tracked(raw, frame_count):
     return [
         {"id": f"{label}:{oid}", "class": label, "boxes": boxes, "motion": track_motion(boxes)}
         for label, frames in groups.items()
-        for oid, boxes in byte_track(frames).items()
+        for oid, boxes in byte_track(frames, preserve_unmatched=preserve_unmatched).items()
     ]
 
 
