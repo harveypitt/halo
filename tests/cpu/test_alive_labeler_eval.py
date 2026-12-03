@@ -808,6 +808,37 @@ def test_sft_dataset_uses_camera_splits_and_excludes_hand_labels(tmp_path):
     assert dataset_sources(index, manifest) == {"train": [train], "validation": [val]}
 
 
+def test_modal_detection_preserves_raw_proposals_and_skips_existing_checkpoint(tmp_path):
+    pytest.importorskip("modal")
+    from alive_labeler.sft_modal import compare_checkpoint, save_detection  # noqa: PLC0415
+
+    (tmp_path / "detections").mkdir()
+    clip = {"id": "clip", "frames": [{"file": "remote.jpg"}]}
+    proposals = [
+        {"class": "person", "boxes": [{"frame": 0, "box": [0.1, 0.2, 0.3, 0.4], "score": score}]}
+        for score in (0.6, 0.09)
+    ]
+    assert save_detection(tmp_path, "clip", clip, proposals, [b"frame"])
+    assert not save_detection(tmp_path, "clip", clip, [], [b"replacement"])
+    checkpoint = json.loads((tmp_path / "detections" / "clip.json").read_text())
+    assert checkpoint["raw"] == proposals
+    assert (tmp_path / "modal-frames" / "clip" / "000.jpg").read_bytes() == b"frame"
+    assert compare_checkpoint(checkpoint, clip, proposals)["min_iou"] == 1
+    with pytest.raises(ValueError, match="counts"):
+        compare_checkpoint(checkpoint, clip, proposals[1:])
+
+
+def test_modal_detection_reserves_attempts_across_runs(tmp_path):
+    pytest.importorskip("modal")
+    from alive_labeler.sft_modal import reserve_attempts  # noqa: PLC0415
+
+    ledger = tmp_path / "budget.json"
+    assert reserve_attempts(ledger, 2) == 0.048
+    with pytest.raises(ValueError, match=r"exceed \$15"):
+        reserve_attempts(ledger, 625)
+    assert reserve_attempts(ledger, 2) == 0.096
+
+
 def test_sft_dataset_caps_teacher_verified_reviews_but_not_box_fixes(monkeypatch, tmp_path):
     frame = tmp_path / "input.jpg"
     Image.new("RGB", (128, 128)).save(frame)

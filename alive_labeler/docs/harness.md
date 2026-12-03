@@ -1225,6 +1225,22 @@ a shared verification ledger. Rerun a stage with the same arguments to
 reuse completed work. If export runs before detection finishes, rerun it
 to pick up the remaining clips. Keep the output outside the checkout.
 
+For GPU detection, install the Modal CLI with the local harness dependencies
+(`pillow`, `pyyaml`, and `scipy`) and make the Modal token pair available.
+Use two existing CPU checkpoints to compare GPU inference on the same images
+before replacing the CPU run:
+
+```bash
+modal run -m alive_labeler.sft_modal "${args[@]}" --smoke-ids "$clip_a,$clip_b"
+modal run -m alive_labeler.sft_modal "${args[@]}"
+```
+
+Stop CPU detection after the comparison passes and before starting the second
+command. Modal workers fetch public MEVA sources and return keyframes and raw
+proposals. The local runner retains those keyframes and skips completed
+checkpoints. It reserves an estimated maximum compute cost per attempt in
+`modal-budget.json`; this is not the Modal invoice.
+
 Per clip, export up to 20 keeps, 20 verified removes, ten numbered
 16-crop review sheets, and two verified empty-add tiles. Fixes, positive
 adds, and mapped activity targets are not capped. The sheets teach an
