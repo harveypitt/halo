@@ -32,6 +32,7 @@ from alive_labeler.sft_trial import (
     empty_answer,
     empty_indices,
     halo_row,
+    observation_targets,
     review_volume,
     threshold_sweep,
     track_targets,
@@ -697,7 +698,9 @@ def test_sft_trial_groups_missing_boxes_and_gates_empty_tiles(tmp_path):
         track("match", 0, box=[0.04, 0.04, 0.10, 0.10], confidence=0.1),
         track("possible_real", 0, box=[0.9, 0.90, 0.95, 0.95], confidence=0.04),
     ]
-    adds, empties, counts = add_candidates(clip, raw, 0.1)
+    fixes, missing = observation_targets(clip, tracked(raw[:1], 1, preserve_unmatched=True))
+    assert not fixes
+    adds, empties, counts = add_candidates(clip, raw, 0.1, missing)
     assert len(adds) == 1
     assert len(adds[0]["target"]) == counts["missed_boxes"] == 2
     assert {row["tile"] for row in empties}.isdisjoint({adds[0]["tile"], 15})
@@ -710,6 +713,29 @@ def test_sft_trial_groups_missing_boxes_and_gates_empty_tiles(tmp_path):
     assert row["target"] == adds[0]["target"]
     with Image.open(row["paths"][0]) as image:
         assert image.size == (640, 640)
+
+
+def test_sft_trial_fixes_available_boxes_without_stealing_matches():
+    truth = [
+        track("covered", 0, box=[0.1, 0.1, 0.3, 0.3]),
+        track("close", 0, box=[0.2, 0.1, 0.4, 0.3]),
+        track("to_fix", 1, 2, box=[0.1, 0.1, 0.3, 0.3]),
+        track("to_add", 3, box=[0.1, 0.1, 0.3, 0.3]),
+    ]
+    draft = [
+        track("valid", 0, box=[0.1, 0.1, 0.3, 0.3]),
+        track("loose", 1, 2, box=[0.18, 0.1, 0.38, 0.3]),
+        track("bad", 3, box=[0.22, 0.1, 0.42, 0.3]),
+    ]
+    fixes, missing = observation_targets({"id": "clip", "tracks": truth}, draft)
+    assert fixes == {
+        "loose": {frame: {"decision": "fix_box", "frame": frame, "box": [100, 100, 300, 300]} for frame in (1, 2)}
+    }
+    assert missing == {0: [("person", [0.2, 0.1, 0.4, 0.3])], 3: [("person", BOX)]}
+    outcomes = {row["id"]: ("unclear", None) for row in draft}
+    revised = apply_targets(draft, outcomes, fixes)
+    assert revised[0] == draft[0] and revised[2] == draft[2]
+    assert [row["box"] for row in revised[1]["boxes"]] == [BOX, BOX]
 
 
 def test_sft_trial_sweep_keeps_floor_and_minimizes_calls(tmp_path):

@@ -1001,7 +1001,7 @@ without increasing MEVA recall. This trial builds 50 SFT rows total
 and measures what correct review decisions could recover before
 training a model.
 
-The trial takes every fifteenth source from the staged list, for ten
+The original trial took every fifteenth source from the staged list, for ten
 MEVA KF1 clips disjoint from the five pilot clips and the 20 hand-label
 clips. It runs RT-DETRv2 on the same 4 × 4 upscaled tiles at 0.01 and
 uses ByteTrack without the eight-track cap. ByteTrack groups proposals
@@ -1043,8 +1043,8 @@ python -m alive_labeler.sft_trial \
 ```
 
 The 0.01-only run below used the version at `9c03e58e`. The current
-command also sweeps cutoffs and generates add rows; see below for the
-additional arguments. Both versions write Halo `conversation` and
+command uses the 0.10 cutoff and generates add rows; pass
+`--threshold-sweep` to also reproduce the historical sweep. Both versions write Halo `conversation` and
 `tools` JSONL columns, a gallery, metrics and a verification ledger.
 
 Tracking retained all 33,330 pilot proposals. Review gained three
@@ -1097,9 +1097,12 @@ of A10G time, including startup.
 MEVA supplies the answers, but the keep/fix/remove rules can only
 edit existing proposals. A MEVA box with no proposal cannot be
 recovered by a keep or coordinate correction. The tile add pass
-asks for new boxes when no retained proposal overlaps the annotation
-at IoU ≥ 0.10. Near misses can still be below the scoring IoU of 0.50
-without qualifying for an add.
+now supplies a target for each annotation without a same-class proposal
+at IoU ≥ 0.50. If the best available same-class proposal on that keyframe
+has IoU ≥ 0.30, the target fixes that proposal in full-frame coordinates.
+Otherwise the target adds a box. A proposal cannot be corrected twice on
+one frame or taken away from a box it already covers. A track can receive
+fixes on several frames, with a separate focused example for each.
 
 | Cutoff | Draft recall (<40 / 40–<100 / ≥100 px) | Before-add ceiling (same bands) | Tracks | Calls with 16 on a sheet |
 |---|---:|---:|---:|---:|
@@ -1111,7 +1114,7 @@ without qualifying for an add.
 | 0.15 | 168 (56 / 15 / 97) | 170 (57 / 15 / 98) | 2,980 | 351 |
 | 0.25 | 154 (46 / 15 / 93) | 154 (46 / 15 / 93) | 873 | 220 |
 
-The five-clip denominator is 215 (93 / 16 / 106 by band). The sweep
+The five-clip denominator is 215 (93 / 16 / 106 by band). The historical sweep
 filters the same scored proposals, then reruns lossless tracking
 at every cutoff. It applies oracle fixes before counting matches;
 removal candidates cannot match MEVA because they have less than
@@ -1128,30 +1131,61 @@ both a clean low-score-proposal check and a strict teacher answer
 that no person, vehicle or bike is unboxed. The oracle remaps the
 exported tile coordinates to the frame before scoring.
 
-Run the same command with this output directory and an add-only
-window from the staged training list:
+The first add trial used a 0.10 IoU overlap guard for positives and reached
+179/215. That rule could leave loose boxes below the scoring threshold
+without either a fix or an add. Its extra G336 window is no longer eligible
+for trial training because G336 is a pilot camera.
+
+At the 0.10 cutoff, the five-pilot oracle recovered 18 matches by fixing
+existing boxes and 18 more by adding missed boxes. The final recall was
+210/215 (97.67%) at 4.15% precision. Five annotations still had no
+one-to-one match. The oracle uses MEVA to choose corrections; it is not
+a trained-model result.
+
+| Stage | Recall | Precision | <40 px | 40–<100 px | ≥100 px |
+|---|---:|---:|---:|---:|---:|
+| Lossless RT-DETR draft | 174/215 | 2.15% | 60/93 | 15/16 | 99/106 |
+| Fixes and verified removals | 192/215 | 3.80% | 72/93 | 16/16 | 104/106 |
+| Plus adds | 210/215 | 4.15% | 89/93 | 16/16 | 105/106 |
+
+The 18 add boxes were grouped into 14 rows: 13 tiles on G336 and one on
+G329. The teacher cleared six empty tiles on G329 and eight on G421.
+
+To reproduce the 60-row review sample, change the command's output path to
+`"$HOME/halo-trace-share/sft-trial-fix-add"` and append these arguments:
 
 ```bash
-  --output "$HOME/halo-trace-share/sft-trial-add" \
-  --add-window 2018-03-13.16-00-03.16-05-03.school.G336:8775
+  --add-window 2018-03-11.13-50-08.13-55-08.bus.G340:5850 \
+  --add-window 2018-03-13.16-05-00.16-10-00.bus.G506:1350
 ```
 
-The original training keyframes had no eligible add targets at 0.10.
-The extra window comes from a different staged clip from the same
-camera as pilot G336. It shares no frames with the pilot or
-hand-label clips.
+The training sample has 13 keep, 12 fix, 11 remove, four add, 11 empty-add
+and nine activity rows. Two add rows are in the under-40-pixel band and two
+in the 40–<100 px band. All sample clips are outside the held-out cameras.
+Strict verification across the run cost $0.04201. No model was trained.
 
-At 0.10 the add oracle took recall from 177/215 (82.33%) to
-179/215 (83.26%). It recovered one box under 40 px and one box
-at least 100 px, for final size-band counts of 62/93, 15/16 and
-102/106. The two add tiles came from G336 and G329. The strict
-teacher cleared six empty tiles on G329 and eight on G421; the
-other clips had no eligible empty tiles. The 60-row training export
-contains 15 keep, 14 fix, 10 remove, one add, 10 empty-add and
-10 activity rows. The positive add is under 40 px. This is enough
-to inspect the format, but not to train the add behavior in balance
-with the other decisions. Strict verification cost $0.04332.
-No model was trained.
+##### Proposed camera split
+
+Exclude the five pilot cameras (G329, G336, G339, G420, G421) from all
+training. For additional unseen views, reserve G299 and G419 (school interiors),
+G474 (school exterior), G475 (bus exterior) and G476 (hospital exterior).
+Only the three exterior cameras are already absent from the staged list;
+exclude the staged clips from G299 and G419 as well. This leaves 115 of the
+original 150 clips on 18 cameras. Keep all 20 hand-label clips out of
+training, even for cameras that remain in training.
+
+Replace the 35 excluded clips with five admin interiors, four bus interiors,
+20 school interiors and six school exteriors from retained cameras. The
+annotated index has only five unused admin interiors on retained cameras,
+so four bus interiors fill that shortfall without changing the indoor/outdoor
+mix. This is a source-list proposal, not a generated dataset.
+
+Treat the five pilot clips as unseen-camera development data: the detector
+cutoff and target rules were chosen using them. Report the hand-label
+benchmark separately on the 15 seen-camera clips and five unseen-camera clips
+(G299, G329, G339 and two G419 clips). The five annotated clips from G474,
+G475 and G476 can form a separate unseen-camera evaluation set. Camera
+holdout does not imply site holdout.
 
 #### Staged MEVA KF1 training-trace run
 

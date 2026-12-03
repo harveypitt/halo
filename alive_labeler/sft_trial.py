@@ -30,11 +30,18 @@ KINDS = ("keep", "fix_box", "remove")
 ADD_KINDS = ("add", "empty_add")
 BATCH_SIZE = 64
 THRESHOLDS = (0.01, 0.02, 0.03, 0.05, 0.10, 0.15, 0.25)
-ADD_IOU = 0.10
+REVIEW_THRESHOLD = 0.10
+FIX_IOU = 0.30
+EMPTY_GUARD_IOU = 0.10
+PROPOSED_HOLDOUT_CAMERAS = frozenset({"G299", "G419", "G474", "G475", "G476"})
 
 
 def load(path):
     return json.loads(path.read_text())
+
+
+def held_out_cameras(pilot):
+    return PROPOSED_HOLDOUT_CAMERAS | {clip["id"].rsplit(".", 1)[1] for clip in pilot}
 
 
 def selected_sources(pool, pilot, hand_labels):
@@ -45,7 +52,8 @@ def selected_sources(pool, pilot, hand_labels):
     held_out.update(clip["id"] for clip in pilot)
     if set(sources) & held_out:
         raise ValueError("Staged sources overlap holdouts")
-    return sources[::15]
+    held_out_views = held_out_cameras(pilot)
+    return [cid for cid in sources[::15] if cid.rsplit(".", 1)[1] not in held_out_views]
 
 
 class Detector:
@@ -150,20 +158,21 @@ def activity_targets(events, mapping):
     return targets, dropped
 
 
-def apply_targets(tracks, outcomes):
+def apply_targets(tracks, outcomes, fixes=None):
+    if fixes is None:
+        fixes = {tid: {target["frame"]: target} for tid, (kind, target) in outcomes.items() if kind == "fix_box"}
     return [
         {
             **track,
             "boxes": [
                 {**row, "box": [x / 1000 for x in target["box"]]}
-                if kind == "fix_box" and row["frame"] == target["frame"]
+                if (target := fixes.get(track["id"], {}).get(row["frame"])) is not None
                 else row
                 for row in track["boxes"]
             ],
         }
         for track in tracks
-        for kind, target in [outcomes[track["id"]]]
-        if kind != "remove"
+        if outcomes[track["id"]][0] != "remove"
     ]
 
 
@@ -197,18 +206,25 @@ def balanced(rows):
     return interleave({band: interleave(clips) for band, clips in groups.items()})
 
 
-def track_inputs(frames, directory, track):
-    largest = max(track["boxes"], key=area)
+def track_inputs(frames, directory, track, *, fix_frame=None):
+    focus = (
+        max(track["boxes"], key=area)
+        if fix_frame is None
+        else next(row for row in track["boxes"] if row["frame"] == fix_frame)
+    )
     tid = track["id"]
+    name = tid if fix_frame is None else f"{tid}-fix-{fix_frame}"
     paths = (
-        overview(frames, largest["frame"], directory / f"{tid}-frame.jpg", largest["box"]),
+        overview(frames, focus["frame"], directory / f"{name}-frame.jpg", focus["box"]),
         sheet(frames, [track], directory / f"{tid}-sheet.jpg"),
     )
     boxes = {row["frame"]: quantize(row["box"]) for row in track["boxes"]}
+    scope = f"Review the proposal for keyframe {focus['frame']}. " if fix_frame is not None else ""
     prompt = (
-        f"Review {tid}, proposed class {track['class']}. Image 1 shows full keyframe {largest['frame']} "
+        f"Review {tid}, proposed class {track['class']}. Image 1 shows full keyframe {focus['frame']} "
         "with the proposal highlighted. Image 2 shows crops from that track with frame numbers. "
         f"Current full-frame XYXY boxes by keyframe: {json.dumps(boxes)}. "
+        f"{scope}"
         'Return JSON only: {"decision":"keep"} if the track and boxes are adequate, '
         '{"decision":"remove"} if no person, vehicle or bike is actually there, or '
         '{"decision":"fix_box","frame":N,"box":[xmin,ymin,xmax,ymax]} to correct one box on a shown frame. '
@@ -373,6 +389,50 @@ def collect(clip, frames, raw, directory):
     }
 
 
+def observation_targets(clip, tracks):
+    truth, proposals = defaultdict(dict), defaultdict(list)
+    for track in clip["tracks"]:
+        for row in track["boxes"]:
+            truth[track["class"], row["frame"]][track["id"]] = row["box"]
+    for track in tracks:
+        for row in track["boxes"]:
+            proposals[track["class"], row["frame"]].append((track["id"], row["box"]))
+    fixes, missing = defaultdict(dict), defaultdict(list)
+    for (label, frame), observations in truth.items():
+        hits, occupied, pairs = set(), set(), []
+        for actual, box in observations.items():
+            for tid, proposal in proposals[label, frame]:
+                overlap = iou(box, proposal)
+                if overlap >= IOU_THRESHOLD:
+                    hits.add(actual)
+                    occupied.add(tid)
+                elif overlap >= FIX_IOU:
+                    pairs.append((-overlap, actual, tid))
+        for _, actual, tid in sorted(pairs):
+            if actual in hits or tid in occupied:
+                continue
+            coords = quantize(observations[actual])
+            if coords[0] >= coords[2] or coords[1] >= coords[3]:
+                continue
+            hits.add(actual)
+            occupied.add(tid)
+            fixes[tid][frame] = {"decision": "fix_box", "frame": frame, "box": coords}
+        missing[frame].extend((label, box) for actual, box in observations.items() if actual not in hits)
+    return dict(fixes), {frame: boxes for frame, boxes in missing.items() if boxes}
+
+
+def prepare_review(clip, frames, raw, directory):
+    context = collect(clip, frames, at_threshold(raw, REVIEW_THRESHOLD), directory)
+    fixes, missing = observation_targets(clip, context["tracks"])
+    context["fixes"] = fixes
+    for tid, (kind, _) in context["outcomes"].items():
+        if tid in fixes:
+            context["outcomes"][tid] = ("fix_box", None)
+        elif kind == "fix_box":
+            context["outcomes"][tid] = ("unclear", None)
+    return context, add_candidates(clip, raw, REVIEW_THRESHOLD, missing)
+
+
 def verify_candidate(row, context, verify):
     track = row["track"]
     directory = context["directory"]
@@ -392,8 +452,19 @@ def training_rows(contexts, verify, limit, additions, negatives, extra):
             prompt, paths = activity_inputs(context["frames"], context["directory"], actors)
             rows.append({"clip": cid, "kind": "activity", "prompt": prompt, "paths": paths, "target": events})
         for row in context["candidates"]:
-            kind, _ = context["outcomes"][row["track"]["id"]]
-            candidates[kind].append(row)
+            tid = row["track"]["id"]
+            kind, _ = context["outcomes"][tid]
+            if kind == "fix_box":
+                candidates[kind].extend(
+                    {
+                        **row,
+                        "target": target,
+                        "band": size_band([x / 1000 for x in target["box"]], context["clip"]["height"]),
+                    }
+                    for target in context["fixes"][tid].values()
+                )
+            else:
+                candidates[kind].append(row)
     remaining = limit - len(rows)
     maximum = (remaining + len(KINDS) + len(ADD_KINDS) - 1) // (len(KINDS) + len(ADD_KINDS))
     pending = iter(balanced(candidates["verify_empty"]))
@@ -424,8 +495,9 @@ def training_rows(contexts, verify, limit, additions, negatives, extra):
                 rows.append(row if kind == "empty_add" else add_inputs(context["frames"], context["directory"], row))
                 continue
             track = row["track"]
-            kind, target = context["outcomes"][track["id"]]
-            prompt, paths = track_inputs(context["frames"], context["directory"], track)
+            target = row["target"] if kind == "fix_box" else context["outcomes"][track["id"]][1]
+            focus = target["frame"] if kind == "fix_box" else None
+            prompt, paths = track_inputs(context["frames"], context["directory"], track, fix_frame=focus)
             rows.append(
                 {"clip": cid, "kind": kind, "band": row["band"], "prompt": prompt, "paths": paths, "target": target}
             )
@@ -464,7 +536,7 @@ def oracle(contexts, verify, additions):
                         ("remove", {"decision": "remove"}) if answer and index in answer else ("unclear", None)
                     )
         inputs[cid] = context["tracks"]
-        predictions[cid] = apply_targets(inputs[cid], context["outcomes"])
+        predictions[cid] = apply_targets(inputs[cid], context["outcomes"], context["fixes"])
         activities[cid] = [
             {**event, "evidence_frames": list(range(event["start"], event["end"] + 1))}
             for event in context["activities"]
@@ -488,6 +560,7 @@ def counts(contexts):
         "track_candidates": dict(
             Counter(kind for context in contexts.values() for kind, _ in context["outcomes"].values())
         ),
+        "fix_boxes": sum(len(rows) for context in contexts.values() for rows in context["fixes"].values()),
         "activities_dropped": sum(context["dropped_activities"] for context in contexts.values()),
         "activities_annotated": sum(len(context["clip"]["events"]) for context in contexts.values()),
     }
@@ -539,7 +612,7 @@ def overlaps(box, other):
     return min(box[2], other[2]) > max(box[0], other[0]) and min(box[3], other[3]) > max(box[1], other[1])
 
 
-def add_candidates(clip, raw, threshold):
+def add_candidates(clip, raw, threshold, missing):
     width, height = clip["width"], clip["height"]
     grid = regions(width, height, 4)
     bounds = [[value / scale for value, scale in zip(region, (width, height) * 2, strict=True)] for region in grid]
@@ -555,9 +628,7 @@ def add_candidates(clip, raw, threshold):
     for frame in range(len(clip["frames"])):
         proposals = retained[frame]
         targets, missed = defaultdict(list), []
-        for label, box in truth[frame]:
-            if any(iou(box, proposal) >= ADD_IOU for _, proposal in proposals):
-                continue
+        for label, box in missing.get(frame, ()):
             missed.append(box)
             counts["missed_boxes"] += 1
             x, y, r, b = box
@@ -580,7 +651,7 @@ def add_candidates(clip, raw, threshold):
         uncovered = [
             box
             for _, box in lower[frame]
-            if not any(iou(box, covered) >= ADD_IOU for _, covered in (*proposals, *truth[frame]))
+            if not any(iou(box, covered) >= EMPTY_GUARD_IOU for _, covered in (*proposals, *truth[frame]))
         ]
         for index, (region, bound) in enumerate(zip(grid, bounds, strict=True)):
             row = {
@@ -662,7 +733,10 @@ def extra_add_window(clip, folder, first, detector, directory, threshold):
     cached = directory / "proposals.json"
     if not cached.exists():
         write_json(cached, detector(frames))
-    positives, _, counts = add_candidates(window, load(cached), threshold)
+    raw = load(cached)
+    tracks = tracked(at_threshold(raw, threshold), len(frames), preserve_unmatched=True)
+    _, missing = observation_targets(window, tracks)
+    positives, _, counts = add_candidates(window, raw, threshold, missing)
     return positives, {"frames": frames, "directory": directory}, counts
 
 
@@ -728,6 +802,7 @@ def main():
     parser.add_argument("--pilot-detector-results", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source-cache", type=Path, help="Reuse prepared clip manifests and RT-DETR proposals")
+    parser.add_argument("--threshold-sweep", action="store_true", help="Also rerun the historical track-rule sweep")
     parser.add_argument(
         "--add-window",
         action="append",
@@ -735,24 +810,25 @@ def main():
         metavar="CLIP:START",
         help="Also mine add targets in three keyframes from a staged training clip",
     )
-    parser.add_argument("--budget", type=float, default=2.90)
+    parser.add_argument("--budget", type=float, default=1.90)
     args = parser.parse_args()
-    if not 0 < args.budget <= 2.90:
-        parser.error("budget must be positive and at most $2.90")
+    if not 0 < args.budget <= 1.90:
+        parser.error("budget must be positive and at most $1.90")
     root = args.output
     root.mkdir(parents=True, exist_ok=True)
     pilot = load(args.pilot)["clips"]
     ids = selected_sources(args.sources, pilot, args.hand_label_set)
     staged = set(args.sources.read_text().split())
+    holdouts = held_out_cameras(pilot)
     windows = defaultdict(set)
     for value in args.add_window:
         cid, _, first = value.rpartition(":")
-        if cid not in staged or not first.isdecimal():
-            parser.error("--add-window needs a staged training clip ID and a nonnegative source frame")
+        if cid not in staged or cid.rsplit(".", 1)[1] in holdouts or not first.isdecimal():
+            parser.error(
+                "--add-window needs a staged clip outside the held-out cameras and a nonnegative source frame"
+            )
         windows[cid].add(int(first))
-    threshold, sweep, pilot_raw = threshold_sweep(
-        pilot, args.pilot.parent, args.pilot_detector_results, root / "oracle"
-    )
+    threshold = REVIEW_THRESHOLD
     detector = Detector()
     train, additions, negatives, training_add, extra = {}, {}, {}, {}, {}
     for cid in ids:
@@ -766,8 +842,7 @@ def main():
         if not cached.exists():
             write_json(cached, detector(frames))
         raw = load(cached)
-        train[cid] = collect(clip, frames, at_threshold(raw, threshold), root / "train" / cid)
-        adds, empties, counts_by_tile = add_candidates(clip, raw, threshold)
+        train[cid], (adds, empties, counts_by_tile) = prepare_review(clip, frames, raw, root / "train" / cid)
         additions[cid], negatives[cid] = adds, empties
         training_add[cid] = {**counts_by_tile, "add_rows": len(adds), "empty_candidates": len(empties)}
     for cid, starts in sorted(windows.items()):
@@ -791,8 +866,8 @@ def main():
     gallery(root, rows)
     report = {
         "sources": ids,
+        "held_out_cameras": sorted(holdouts),
         "threshold": threshold,
-        "sweep": sweep,
         "training": counts(train),
         "training_add": training_add,
         "training_verification": dict(verify.counts),
@@ -802,15 +877,16 @@ def main():
             kind: dict(Counter(row["band"] for row in rows if row["kind"] == kind)) for kind in (*KINDS, "add")
         },
     }
+    if args.threshold_sweep:
+        _, report["sweep"], _ = threshold_sweep(pilot, args.pilot.parent, args.pilot_detector_results, root / "oracle")
     write_json(root / "metrics.json", report)
     test, additions, pilot_add = {}, {}, {}
     for clip in pilot:
         cid = clip["id"]
-        raw = pilot_raw[cid]
+        raw = load(args.pilot_detector_results / cid / "detector-review.json")["plain_0.01"]
         frames = [args.pilot.parent / row["file"] for row in clip["frames"]]
         directory = root / "oracle" / cid
-        test[cid] = collect(clip, frames, at_threshold(raw, threshold), directory)
-        adds, empties, counts_by_tile = add_candidates(clip, raw, threshold)
+        test[cid], (adds, empties, counts_by_tile) = prepare_review(clip, frames, raw, directory)
         additions[cid] = adds
         empty_rows = sum(verify.covered(add_inputs(frames, directory, row)["paths"]) for row in empties)
         pilot_add[cid] = {
