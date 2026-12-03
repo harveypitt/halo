@@ -24,12 +24,16 @@ from alive_labeler.raw_benchmark import run as run_raw_benchmark
 from alive_labeler.raw_qwen import completion, decode_boxes, mean_best_iou, predict_clip
 from alive_labeler.sft_trial import (
     activity_targets,
+    add_candidates,
+    add_inputs,
+    added_tracks,
     apply_targets,
     balanced,
     empty_answer,
     empty_indices,
     halo_row,
     review_volume,
+    threshold_sweep,
     track_targets,
 )
 from alive_labeler.tile_sweep import (
@@ -680,6 +684,47 @@ def test_sft_trial_keep_threshold_and_fragmented_gt_ids():
     for invalid in ("[1, 1]", "[true]", "[4]", "null"):
         with pytest.raises(ValueError, match="distinct crop numbers"):
             empty_indices(invalid, 3)
+
+
+def test_sft_trial_groups_missing_boxes_and_gates_empty_tiles(tmp_path):
+    truth = [
+        track("covered", 0, box=[0.04, 0.04, 0.10, 0.10]),
+        track("missing1", 0, box=[0.13, 0.08, 0.15, 0.12]),
+        track("missing2", 0, box=[0.18, 0.08, 0.20, 0.12]),
+    ]
+    clip = {"id": "clip", "width": 640, "height": 640, "frames": [{}], "tracks": truth}
+    raw = [
+        track("match", 0, box=[0.04, 0.04, 0.10, 0.10], confidence=0.1),
+        track("possible_real", 0, box=[0.9, 0.90, 0.95, 0.95], confidence=0.04),
+    ]
+    adds, empties, counts = add_candidates(clip, raw, 0.1)
+    assert len(adds) == 1
+    assert len(adds[0]["target"]) == counts["missed_boxes"] == 2
+    assert {row["tile"] for row in empties}.isdisjoint({adds[0]["tile"], 15})
+    assert counts["blocked_empty_tiles"] == 1
+    for predicted, actual in zip(added_tracks(adds), truth[1:], strict=True):
+        assert predicted["boxes"][0]["box"] == pytest.approx(actual["boxes"][0]["box"], abs=0.001)
+    frame = tmp_path / "frame.jpg"
+    Image.new("RGB", (640, 640)).save(frame)
+    row = add_inputs([frame], tmp_path, adds[0])
+    assert row["target"] == adds[0]["target"]
+    with Image.open(row["paths"][0]) as image:
+        assert image.size == (640, 640)
+
+
+def test_sft_trial_sweep_keeps_floor_and_minimizes_calls(tmp_path):
+    truth = track("gt", 0, 1, 2, 3, 4)
+    clip = {"id": "clip", "frames": [{"file": "frame.jpg"}] * 5, "height": 100, "tracks": [truth], "events": []}
+    raw = [track(str(i), i, confidence=score) for i, score in enumerate((0.01, 0.1, 0.1, 0.1, 0.1))]
+    raw += [track(f"background{i}", 0, box=OTHER, confidence=0.05) for i in range(16)]
+    cache = tmp_path / "clip"
+    cache.mkdir()
+    (cache / "detector-review.json").write_text(json.dumps({"plain_0.01": raw}))
+    threshold, sweep, _ = threshold_sweep([clip], tmp_path, tmp_path, tmp_path / "sweep")
+    assert threshold == 0.1
+    assert sweep[0.01]["draft"]["overall"]["recall"] == 1
+    assert sweep[0.1]["oracle_fixes"]["overall"]["recall"] == 0.8
+    assert sweep[0.1]["volume"]["clip"]["one_track_calls"] == 4
 
 
 def test_sft_trial_preserves_activity_gaps_and_exports_inline_images(tmp_path):

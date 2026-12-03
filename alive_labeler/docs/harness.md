@@ -1042,10 +1042,10 @@ python -m alive_labeler.sft_trial \
   --output "$HOME/halo-trace-share/sft-trial-preserved"
 ```
 
-The local output contains the Halo `conversation` and `tools` JSONL
-columns, the sample gallery, metrics, and the verification ledger.
-Only the removal check uses OpenRouter. No dedicated endpoint or
-GPU training job is needed to run this trial.
+The 0.01-only run below used the version at `9c03e58e`. The current
+command also sweeps cutoffs and generates add rows; see below for the
+additional arguments. Both versions write Halo `conversation` and
+`tools` JSONL columns, a gallery, metrics and a verification ledger.
 
 Tracking retained all 33,330 pilot proposals. Review gained three
 matches over the 0.01 detector: one under 40 px and two at least 100 px.
@@ -1091,6 +1091,67 @@ One batched call used 1,656 prompt and 176 completion tokens, but
 returned 17 entries for 16 crops and was invalid. The token savings
 do not establish a usable review method. The check added about $0.04
 of A10G time, including startup.
+
+##### Confidence sweep and tile add targets
+
+MEVA supplies the answers, but the keep/fix/remove rules can only
+edit existing proposals. A MEVA box with no proposal cannot be
+recovered by a keep or coordinate correction. The tile add pass
+asks for new boxes when no retained proposal overlaps the annotation
+at IoU ≥ 0.10. Near misses can still be below the scoring IoU of 0.50
+without qualifying for an add.
+
+| Cutoff | Draft recall (<40 / 40–<100 / ≥100 px) | Before-add ceiling (same bands) | Tracks | Calls with 16 on a sheet |
+|---|---:|---:|---:|---:|
+| 0.01 | 179 (62 / 16 / 101) | 182 (63 / 16 / 103) | 32,404 | 2,196 |
+| 0.02 | 179 (62 / 16 / 101) | 182 (63 / 16 / 103) | 31,380 | 2,132 |
+| 0.03 | 179 (62 / 16 / 101) | 182 (63 / 16 / 103) | 29,954 | 2,039 |
+| 0.05 | 179 (62 / 16 / 101) | 182 (63 / 16 / 103) | 21,229 | 1,496 |
+| 0.10 | 174 (60 / 15 / 99) | 177 (61 / 15 / 101) | 7,184 | 620 |
+| 0.15 | 168 (56 / 15 / 97) | 170 (57 / 15 / 98) | 2,980 | 351 |
+| 0.25 | 154 (46 / 15 / 93) | 154 (46 / 15 / 93) | 873 | 220 |
+
+The five-clip denominator is 215 (93 / 16 / 106 by band). The sweep
+filters the same scored proposals, then reruns lossless tracking
+at every cutoff. It applies oracle fixes before counting matches;
+removal candidates cannot match MEVA because they have less than
+0.10 IoU to every same-class annotation on those frames. Use **0.10**:
+it is the least review work that still reaches 80% before adds.
+The sheet counts are estimates, not valid 4B batches. The report
+breaks out proposals, tracks, singletons and call estimates by clip.
+
+Each add input is a 640 × 640 crop from the same native 4 × 4 grid
+used by RT-DETR, with numbered proposals and a full-frame tile
+outline in a second image. Targets group all misses assigned to a
+tile into one list of tile-relative boxes. An empty target requires
+both a clean low-score-proposal check and a strict teacher answer
+that no person, vehicle or bike is unboxed. The oracle remaps the
+exported tile coordinates to the frame before scoring.
+
+Run the same command with this output directory and an add-only
+window from the staged training list:
+
+```bash
+  --output "$HOME/halo-trace-share/sft-trial-add" \
+  --add-window 2018-03-13.16-00-03.16-05-03.school.G336:8775
+```
+
+The original training keyframes had no eligible add targets at 0.10.
+The extra window comes from a different staged clip from the same
+camera as pilot G336. It shares no frames with the pilot or
+hand-label clips.
+
+At 0.10 the add oracle took recall from 177/215 (82.33%) to
+179/215 (83.26%). It recovered one box under 40 px and one box
+at least 100 px, for final size-band counts of 62/93, 15/16 and
+102/106. The two add tiles came from G336 and G329. The strict
+teacher cleared six empty tiles on G329 and eight on G421; the
+other clips had no eligible empty tiles. The 60-row training export
+contains 15 keep, 14 fix, 10 remove, one add, 10 empty-add and
+10 activity rows. The positive add is under 40 px. This is enough
+to inspect the format, but not to train the add behavior in balance
+with the other decisions. Strict verification cost $0.04332.
+No model was trained.
 
 #### Staged MEVA KF1 training-trace run
 
