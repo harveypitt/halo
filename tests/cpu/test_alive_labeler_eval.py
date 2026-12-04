@@ -32,7 +32,7 @@ from alive_labeler.raw_benchmark import run as run_raw_benchmark
 from alive_labeler.raw_qwen import completion, decode_boxes, mean_best_iou, predict_clip
 from alive_labeler.sft_audit import Decision, clip_decisions, sample, write_package
 from alive_labeler.sft_audit_reviewer import overview as audit_overview
-from alive_labeler.sft_audit_reviewer import remove_view, review_page, tile_location, tile_view
+from alive_labeler.sft_audit_reviewer import remove_view, review_items, review_page, tile_location, tile_view
 from alive_labeler.sft_dataset import (
     DatasetVerifier,
     clip_rows,
@@ -41,7 +41,14 @@ from alive_labeler.sft_dataset import (
     export_pending,
     export_splits,
 )
-from alive_labeler.sft_remove_context import verify_track as verify_remove_context
+from alive_labeler.sft_full_frame import (
+    ROW_FORMAT,
+    full_frame_search,
+    proposal_inputs,
+    search_inputs,
+    visible_activities,
+)
+from alive_labeler.sft_remove_verify import verify_track as verify_remove_context
 from alive_labeler.sft_trial import (
     activity_targets,
     add_candidates,
@@ -156,6 +163,28 @@ def test_qwen_audit_reviewer_preserves_legacy_storage_and_isolates_new_cutoff(tm
     page = review_page(tmp_path, [])
     assert legacy not in page
     assert 'const storageKey = "meva-qwen-seed27-audit-cutoff-0.3-v1";' in page
+
+
+def test_qwen_audit_reviewer_reconstructs_new_search_window(tmp_path):
+    frame = tmp_path / "input.jpg"
+    Image.new("RGB", (240, 180)).save(frame)
+    clip = {"width": 240, "height": 180, "frames": [{}], "tracks": []}
+    raw = [{"class": "person", "boxes": [{"frame": 0, "score": 0.6, "box": [0.4, 0.4, 0.6, 0.6]}]}]
+    _, [row], _ = full_frame_search(clip, raw, 0.30, {})
+    prompt, paths = search_inputs([frame], tmp_path, row)
+    (tmp_path / "detections").mkdir()
+    (tmp_path / "detections" / "clip.json").write_text(json.dumps({"raw": raw, "clip": clip, "frames": [str(frame)]}))
+    (tmp_path / "train").mkdir()
+    (tmp_path / "train" / "clip.jsonl").write_text(json.dumps(halo_row(prompt, paths, [])) + "\n")
+    item = {
+        "id": 1,
+        "extra": {"clip": "clip", "source_offset": 0, "user_tags": ["audit_type:empty_add", "split:train"]},
+    }
+    [review] = review_items(tmp_path, [item], 0.30)
+    assert review["search_window"]
+    [view] = review["views"]
+    assert view["size"] == (row["region"][2] - row["region"][0], row["region"][3] - row["region"][1])
+    assert view["boxes"][0] == pytest.approx([0.25, 0.25, 0.75, 0.75], abs=0.02)
 
 
 BOX = [0.1, 0.1, 0.3, 0.3]
@@ -942,7 +971,7 @@ def test_sft_dataset_caps_teacher_verified_reviews_but_not_box_fixes(monkeypatch
     Image.new("RGB", (128, 128)).save(frame)
     counts = {"keep": 21, "fix_box": 22, "verify_empty": 16 * 11}
     context = {
-        "clip": {"height": 128, "events": []},
+        "clip": {"height": 128, "events": [], "tracks": []},
         "frames": [frame],
         "directory": tmp_path,
         "activities": [],
@@ -952,7 +981,7 @@ def test_sft_dataset_caps_teacher_verified_reviews_but_not_box_fixes(monkeypatch
         "outcomes": {},
         "fixes": {},
     }
-    monkeypatch.setattr("alive_labeler.sft_dataset.track_inputs", lambda *a, **kw: ("review", [frame]))
+    monkeypatch.setattr("alive_labeler.sft_dataset.proposal_inputs", lambda *a: ("review", [frame]))
     for decision, count in counts.items():
         for i in range(count):
             tid = f"{decision}:{i}"
@@ -963,27 +992,23 @@ def test_sft_dataset_caps_teacher_verified_reviews_but_not_box_fixes(monkeypatch
                 context["fixes"][tid] = {0: {"frame": 0, "box": [100, 100, 300, 300]}}
 
     class Teacher:
-        answers = iter((False, True, True))
+        answers = iter((False, None, *([True] * 20), False, True, True))
 
-        def batch(self, job):
-            _, tracks = job
-            assert len(tracks) == 16
-            return tracks, list(range(1, 4))
-
-        def covered(self, paths):
-            return next(self.answers)
+        def record(self, paths, prompt, parse, max_tokens):
+            assert len(paths) == 2
+            return {"answer": next(self.answers)}
 
     empties = [{"tile": tile} for tile in range(4)]
     monkeypatch.setattr(
-        "alive_labeler.sft_dataset.add_inputs",
-        lambda _frames, _directory, row: {"prompt": str(row["tile"]), "paths": [frame]},
+        "alive_labeler.sft_dataset.search_inputs",
+        lambda _frames, _directory, row: (str(row["tile"]), [frame, frame]),
     )
     rows = list(clip_rows(context, [], empties, Teacher()))
     assert [row[0] for row in rows].count("keep") == 20
     assert [row[0] for row in rows].count("fix_box") == 22
     assert [row[0] for row in rows].count("remove") == 20
-    assert [row[0] for row in rows].count("review16") == 10
-    assert all(row[-1] == [1, 2, 3] for row in rows if row[0] == "review16")
+    assert not any(row[0] == "review16" for row in rows)
+    assert len(list((tmp_path / "remove-check").iterdir())) == 22
     assert [row[2] for row in rows if row[0] == "empty_add"] == ["1", "2"]
 
 
@@ -1093,7 +1118,8 @@ def test_sft_dataset_exports_row_provenance_and_refuses_mixed_model_shards(monke
     for cid in ("first", "second", "third"):
         (inputs / f"{cid}.json").write_text(json.dumps({"clip": {}, "raw": [], "frames": [str(frame)]}))
     monkeypatch.setattr(
-        "alive_labeler.sft_dataset.prepare_review", lambda *args, **kwargs: ({"dropped_activities": 0}, ([], [], None))
+        "alive_labeler.sft_dataset.prepare_review",
+        lambda *args, **kwargs: ({"clip": {"events": []}, "mapping": {}, "tracks": []}, ([], [], None)),
     )
     monkeypatch.setattr(
         "alive_labeler.sft_dataset.clip_rows",
@@ -1104,12 +1130,74 @@ def test_sft_dataset_exports_row_provenance_and_refuses_mixed_model_shards(monke
     configure_export(tmp_path, sources, 0.30)
     with pytest.raises(ValueError, match="cutoff differs"):
         configure_export(tmp_path, sources, 0.10)
+    settings = tmp_path / "export-config.json"
+    assert json.loads(settings.read_text())["row_format"] == ROW_FORMAT
+    settings.write_text(json.dumps({"threshold": 0.30}))
+    with pytest.raises(ValueError, match="row format differs"):
+        configure_export(tmp_path, sources, 0.30)
+    settings.write_text(json.dumps({"threshold": 0.30, "row_format": ROW_FORMAT}))
     export_pending(tmp_path, sources, DatasetVerifier(1, tmp_path, model=model), workers=2)
     row = json.loads((tmp_path / "train" / "second.jsonl").read_text())
     assert row["metadata"] == {"verifier_model": model, "clip": "second", "type": "activity", "size_band": "n/a"}
     assert export_splits(tmp_path, sources)["train"]["rows"] == {"activity": 2}
     with pytest.raises(ValueError, match="move old shards aside"):
         export_pending(tmp_path, sources, DatasetVerifier(1, tmp_path), workers=2)
+
+
+def test_full_frame_search_keeps_and_deduplicates_complete_targets(tmp_path):
+    frame = tmp_path / "source.jpg"
+    Image.new("RGB", (800, 400)).save(frame)
+    object_box = [0.19, 0.2, 0.41, 0.45]
+    crossing = [0.46, 0.22, 0.90, 0.41]
+    at_edge = [0.08, 0.2, 0.12, 0.3]
+    tracks = [
+        {"class": "vehicle", "boxes": [{"frame": 0, "box": box}]}
+        for box in (object_box, object_box, crossing, at_edge)
+    ]
+    clip = {"width": 800, "height": 400, "frames": [{}], "tracks": tracks}
+    detector = [{"class": "vehicle", "boxes": [{"frame": 0, "box": crossing, "score": 0.90}]}]
+    [row], _, _ = full_frame_search(clip, detector, 0.3, {0: [("vehicle", object_box)] * 2})
+    assert row["target"] == [{"decision": "add", "class": "vehicle", "box": [190, 200, 410, 450]}]
+    x, y, r, b = row["region"]
+    assert x < 64 and y < 80 and r > 720 and b > 180
+    prompt, paths = search_inputs([frame], tmp_path, row)
+    assert "relative to the full frame, not the zoom" in prompt
+    assert "[460, 220, 900, 410]" in prompt
+    with Image.open(paths[0]) as full, Image.open(paths[1]) as zoom:
+        assert full.size == (800, 400)
+        assert max(zoom.size) >= 896
+        assert zoom.height == pytest.approx(zoom.width * (b - y) / (r - x), abs=1)
+
+
+def test_fix_zoom_contains_both_proposal_and_full_target(tmp_path):
+    frame = tmp_path / "source.jpg"
+    source = Image.new("RGB", (800, 400))
+    source.paste("red", (320, 100, 360, 140))
+    source.save(frame)
+    track = {"id": "T1", "class": "vehicle", "boxes": [{"frame": 0, "box": [0.1, 0.25, 0.15, 0.35]}]}
+    target = {"decision": "fix_box", "frame": 0, "box": [100, 250, 450, 350]}
+    _, (_, zoom) = proposal_inputs([frame], tmp_path, track, "fix_box", target, [])
+    with Image.open(zoom) as detail:
+        assert max(detail.size) >= 448
+        colors = detail.getcolors(detail.width * detail.height)
+        assert any(r > 220 and g < 40 for _, (r, g, _) in colors)
+        assert any(g > 160 and r < 100 for _, (r, g, _) in colors)
+
+
+def test_activity_requires_a_joint_labelled_keyframe():
+    event = {"type": "person_talks_to_person", "actor_track_ids": ["a", "b"], "evidence_frames": [0, 1]}
+    context = {
+        "mapping": {"T1": "a", "T2": "b"},
+        "tracks": [{"id": "T1", "boxes": [{"frame": 0}]}, {"id": "T2", "boxes": [{"frame": 1}, {"frame": 2}]}],
+        "clip": {"events": [event]},
+    }
+    assert visible_activities(context) == ([], 1)
+    context["tracks"][0]["boxes"].append({"frame": 1})
+    context["clip"]["events"].append(event)
+    assert visible_activities(context) == (
+        [{"type": event["type"], "actor_track_ids": ["T1", "T2"], "start": 0, "end": 1}],
+        0,
+    )
 
 
 def test_sft_trial_interleaves_sizes_before_repeating_a_band():

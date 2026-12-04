@@ -431,7 +431,7 @@ def observation_targets(clip, tracks):
     return dict(fixes), {frame: boxes for frame, boxes in missing.items() if boxes}
 
 
-def prepare_review(clip, frames, raw, directory, *, threshold=REVIEW_THRESHOLD):
+def prepare_review(clip, frames, raw, directory, *, threshold=REVIEW_THRESHOLD, search=None):
     context = collect(clip, frames, at_threshold(raw, threshold), directory)
     fixes, missing = observation_targets(clip, context["tracks"])
     context["fixes"] = fixes
@@ -440,7 +440,7 @@ def prepare_review(clip, frames, raw, directory, *, threshold=REVIEW_THRESHOLD):
             context["outcomes"][tid] = ("fix_box", None)
         elif kind == "fix_box":
             context["outcomes"][tid] = ("unclear", None)
-    return context, add_candidates(clip, raw, threshold, missing)
+    return context, (search or add_candidates)(clip, raw, threshold, missing)
 
 
 def verify_candidate(row, context, verify):

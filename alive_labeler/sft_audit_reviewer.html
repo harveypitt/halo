@@ -124,12 +124,13 @@
     const remove = item.audit_type === "remove";
     const label = remove ? "Remove" : "Nothing missing";
     byId("meta").textContent = `#${item.id} · ${label} · ${item.camera} · ${item.split} · ${item.size_band}`;
-    byId("question").textContent = questions[item.audit_type];
+    const region = item.search_window ? "window" : "tile";
+    byId("question").textContent = questions[item.audit_type].replace("tile", region);
     byId("hint").textContent = remove
       ? (item.views.length > 1 ? "Check every keyframe. Disagree if a person, vehicle or bike is in the marked box in any frame."
         : "Disagree if a person, vehicle or bike is in the yellow box. Ignore objects outside it.")
-      : "Step 1: is any person, vehicle or bike in the yellow tile? If none, Agree. Step 2: if there is one, press B to show boxes; Disagree if it has no box.";
-    byId("detail-label").textContent = remove ? "Enlarged crop · yellow marks the proposal" : "Enlarged tile";
+      : `Step 1: is any person, vehicle or bike in the yellow ${region}? If none, Agree. Step 2: if there is one, press B to show boxes; Disagree if it has no box.`;
+    byId("detail-label").textContent = remove ? "Enlarged crop · yellow marks the proposal" : `Enlarged ${region}`;
     byId("false-positives").hidden = remove;
     byId("toggle-boxes").hidden = remove;
     showBoxes(false);

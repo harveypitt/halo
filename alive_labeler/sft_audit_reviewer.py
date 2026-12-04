@@ -10,6 +10,7 @@ from zipfile import ZipFile
 from PIL import Image, ImageDraw
 
 from alive_labeler.raw_benchmark import tracked
+from alive_labeler.sft_full_frame import SEARCH_WINDOW, local_box
 from alive_labeler.sft_trial import REVIEW_THRESHOLD, at_threshold, load, overlaps, quantize, tile_box
 from alive_labeler.tile_sweep import regions
 from alive_labeler.track_activity import area, pixels
@@ -91,6 +92,7 @@ def review_items(root, items, threshold):
         content = source_content(root, item, tags["split"])
         payload = checkpoint(clip)
         views = []
+        search = False
         if kind == "remove":
             prompt = content[0]["text"]
             match = re.match(r"Review T(\d+), proposed class ", prompt)
@@ -107,22 +109,35 @@ def review_items(root, items, threshold):
                     frame = source.convert("RGB")
                 views.append({"frame": keyframe, "detail": remove_view(frame, box), "context": overview(frame, box)})
         elif kind == "empty_add":
-            keyframe, tile = tile_location(
-                root / "review" / clip, [p["image"] for p in content if p["type"] == "image"]
-            )
+            prompt = content[0]["text"]
+            search = SEARCH_WINDOW in prompt
+            if search:
+                keyframe = int(re.match(r"Image 1 shows full keyframe (\d+)", prompt)[1])
+                region = json.JSONDecoder().raw_decode(prompt.split(SEARCH_WINDOW, 1)[1])[0]
+                proposal_marker = "Numbered proposals [number, class, full-frame XYXY]: "
+            else:
+                keyframe, tile = tile_location(
+                    root / "review" / clip, [p["image"] for p in content if p["type"] == "image"]
+                )
+                region = regions(payload["clip"]["width"], payload["clip"]["height"], 4)[tile]
+                proposal_marker = "Proposal numbers and classes: "
             with Image.open(payload["frames"][keyframe]) as source:
                 frame = source.convert("RGB")
-            region = regions(payload["clip"]["width"], payload["clip"]["height"], 4)[tile]
             if frame.size != (payload["clip"]["width"], payload["clip"]["height"]):
                 raise ValueError(f"Frame and detection sizes differ for {clip}")
             bounds = [value / scale for value, scale in zip(region, frame.size * 2, strict=True)]
-            boxes = [
-                tile_box(row["box"], bounds)
+            proposals = [
+                (track["class"], row["box"])
                 for track in at_threshold(payload["raw"], threshold)
                 if (row := track["boxes"][0])["frame"] == keyframe and overlaps(row["box"], bounds)
             ]
-            prompt = content[0]["text"]
-            original = json.JSONDecoder().raw_decode(prompt.split("Proposal numbers and classes: ", 1)[1])[0]
+            original = json.JSONDecoder().raw_decode(prompt.split(proposal_marker, 1)[1])[0]
+            if search and original != [
+                [index, label, quantize(box)] for index, (label, box) in enumerate(proposals, 1)
+            ]:
+                raise ValueError(f"Reconstructed boxes differ for audit item {item['id']}")
+            to_local = local_box if search else tile_box
+            boxes = [to_local(box, bounds) for _, box in proposals]
             if len(original) != len(boxes):
                 raise ValueError(f"Reconstructed proposals differ for audit item {item['id']}")
             detail, size = tile_view(frame, region)
@@ -131,13 +146,16 @@ def review_items(root, items, threshold):
             )
         else:
             raise ValueError(f"Unexpected audit decision: {kind}")
-        yield {"id": item["id"], **tags, "views": views}
+        yield {"id": item["id"], **tags, "views": views, "search_window": search}
 
 
 def review_page(root, items):
     config = root / "export-config.json"
-    cutoff = load(config)["threshold"] if config.is_file() else None
+    settings = load(config) if config.is_file() else {}
+    cutoff = settings.get("threshold")
     storage_key = "meva-qwen-seed27-audit-v1" if cutoff is None else f"meva-qwen-seed27-audit-cutoff-{cutoff}-v1"
+    if settings.get("row_format"):
+        storage_key += f"-{settings['row_format']}"
     threshold = REVIEW_THRESHOLD if cutoff is None else cutoff
     page = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")
     data = json.dumps(list(review_items(root, items, threshold)), separators=(",", ":")).replace("<", "\\u003c")

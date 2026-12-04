@@ -9,33 +9,33 @@ from pathlib import Path
 from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
 
-from PIL import Image
-
 from alive_labeler.meva import ANNOTATION_REVISION, PILOT, Source, prepare_pilot
 from alive_labeler.pilot import TEACHER
 from alive_labeler.raw_qwen import IncompleteCompletionError
+from alive_labeler.sft_full_frame import (
+    ROW_FORMAT,
+    activity_zoom,
+    full_frame_search,
+    proposal_inputs,
+    search_inputs,
+    visible_activities,
+)
+from alive_labeler.sft_remove_verify import verify_track
 from alive_labeler.sft_trial import (
     Detector,
     Verifier,
-    activity_inputs,
-    add_inputs,
     balanced,
+    empty_answer,
     halo_row,
     load,
     prepare_review,
-    singleton_sheet,
     size_band,
-    track_inputs,
-    verify_candidate,
 )
 from alive_labeler.taxonomy import ACTIVITIES
-from alive_labeler.track_activity import overview
 
-SHEET_SIZE = 16
 DEFAULT_EXPORT_THRESHOLD = 0.30
 MAX_KEEP = 20
 MAX_REMOVE = 20
-MAX_SHEETS = 10
 MAX_EMPTY_ADD = 2
 VERIFIER_BACKOFF_SECONDS = (1, 2, 4)
 
@@ -147,9 +147,19 @@ def detect_chunks(root, sources, args):
 
 
 def track_row(context, row, kind, target, band=None):
-    focus = target["frame"] if kind == "fix_box" else None
-    prompt, paths = track_inputs(context["frames"], context["directory"], row["track"], fix_frame=focus)
+    prompt, paths = proposal_inputs(
+        context["frames"], context["directory"], row["track"], kind, target, context["clip"]["tracks"]
+    )
     return kind, band or row["band"], prompt, paths, target
+
+
+def covered_window(verify, paths):
+    prompt = (
+        "Image 1 outlines the search window on the full frame. Image 2 zooms into that window with numbered boxes. "
+        "Is any visible person, vehicle (including parked cars), or bike inside or partly inside the window "
+        "without an adequate box of its own? If you are unsure, answer yes. Answer only yes or no."
+    )
+    return verify.record(paths, prompt, empty_answer, 32).get("answer") is True
 
 
 def clip_rows(context, additions, empties, verify):
@@ -164,57 +174,27 @@ def clip_rows(context, additions, empties, verify):
             band = size_band([x / 1000 for x in target["box"]], clip["height"])
             yield track_row(context, row, "fix_box", target, band)
     for row in additions:
-        rendered = add_inputs(frames, directory, row)
-        yield "add", row["band"], rendered["prompt"], rendered["paths"], row["target"]
+        prompt, paths = search_inputs(frames, directory, row)
+        yield "add", row["band"], prompt, paths, row["target"]
     events = context["activities"]
     if events or not clip["events"]:
-        actors = [track for track in context["tracks"] if track["id"] in context["mapping"]]
-        prompt, paths = activity_inputs(frames, directory, actors)
+        prompt, paths = activity_zoom(context)
         yield "activity", "n/a", prompt, paths, events
 
-    singles, multis, removals = defaultdict(list), [], []
+    removed = 0
     for row in balanced(candidates["verify_empty"]):
-        boxes = row["track"]["boxes"]
-        if len(boxes) == 1:
-            singles[boxes[0]["frame"]].append(row)
-        else:
-            multis.append(row)
-    groups = [list(batched(rows, SHEET_SIZE)) for _, rows in sorted(singles.items())]
-    jobs = (
-        (rows[0]["track"]["boxes"][0]["frame"], rows)
-        for index in range(max(map(len, groups), default=0))
-        for group in groups
-        if index < len(group) and len(rows := group[index]) == SHEET_SIZE
-    )
-    for index, (frame, rows) in enumerate(jobs):
-        if index >= MAX_SHEETS:
-            break
-        tracks = [row["track"] for row in rows]
-        with Image.open(frames[frame]) as image:
-            path = singleton_sheet(image.convert("RGB"), tracks, directory / f"review16-{index}.jpg")
-        _, answer = verify.batch((path, tracks))
-        if answer is None:
-            continue
-        full = overview(frames, frame, directory / f"review16-{index}-frame.jpg")
-        prompt = (
-            "Image 1 shows 16 numbered proposal crops. Image 2 shows their keyframe. "
-            "Return only a JSON list of crop numbers whose crop definitely contains no person, vehicle "
-            "(including a parked car), or bike. Omit uncertain numbers."
-        )
-        bands = {row["band"] for row in rows}
-        yield "review16", next(iter(bands)) if len(bands) == 1 else "mixed", prompt, (path, full), answer
-        removals.extend(rows[n - 1] for n in answer)
-    for row in balanced(removals)[:MAX_REMOVE]:
-        yield track_row(context, row, "remove", {"decision": "remove"})
-    removed = min(len(removals), MAX_REMOVE)
-    for row in multis[: MAX_REMOVE - removed]:
-        if verify_candidate(row, context, verify):
+        track = row["track"]
+        verdict, _ = verify_track(verify, frames, track, directory / "remove-check" / track["id"])
+        if verdict == "no":
             yield track_row(context, row, "remove", {"decision": "remove"})
+            removed += 1
+            if removed >= MAX_REMOVE:
+                break
     empty_count = 0
     for row in empties[: 4 * MAX_EMPTY_ADD]:
-        rendered = add_inputs(frames, directory, row)
-        if verify.covered(rendered["paths"]):
-            yield "empty_add", "n/a", rendered["prompt"], rendered["paths"], []
+        prompt, paths = search_inputs(frames, directory, row)
+        if covered_window(verify, paths):
+            yield "empty_add", "n/a", prompt, paths, []
             empty_count += 1
             if empty_count >= MAX_EMPTY_ADD:
                 break
@@ -224,8 +204,9 @@ def export_clip(root, cid, input_path, metadata_path, shard, verify, threshold):
     payload = load(input_path)
     frames = list(map(Path, payload["frames"]))
     context, (additions, empties, _) = prepare_review(
-        payload["clip"], frames, payload["raw"], root / "review" / cid, threshold=threshold
+        payload["clip"], frames, payload["raw"], root / "review" / cid, threshold=threshold, search=full_frame_search
     )
+    context["activities"], context["dropped_activities"] = visible_activities(context)
     counts, bands, activities = Counter(), defaultdict(Counter), Counter()
     partial = shard.with_suffix(".part")
     with partial.open("w") as output:
@@ -257,10 +238,10 @@ def export_clip(root, cid, input_path, metadata_path, shard, verify, threshold):
 
 def configure_export(root, sources, threshold):
     config = root / "export-config.json"
-    settings = {"threshold": threshold}
+    settings = {"threshold": threshold, "row_format": ROW_FORMAT}
     if config.is_file():
         if load(config) != settings:
-            raise ValueError("Export cutoff differs; move old shards and verification ledger aside before exporting")
+            raise ValueError("Export cutoff differs or row format differs; use a separate export directory")
     elif (root / "verification.jsonl").exists() or any(
         (root / split / f"{cid}.json").is_file() for split, ids in sources.items() for cid in ids
     ):
@@ -371,6 +352,7 @@ def main():
             report.update(
                 verifier_model=verify.model,
                 threshold=args.threshold,
+                row_format=ROW_FORMAT,
                 router_usd=verify.spent,
                 export_wall_seconds=elapsed + monotonic() - started,
             )

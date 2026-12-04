@@ -1212,27 +1212,37 @@ window. Detection and export are separate resumable stages:
 
 ```bash
 args=(--index "$HOME/halo-meva-annotated-index.txt"
-      --output "$HOME/halo-trace-share/meva-sft")
+      --output "$HOME/halo-trace-share/meva-sft-full-frame")
 python -m alive_labeler.sft_dataset detect "${args[@]}"
 python -m alive_labeler.sft_dataset export "${args[@]}"
 ```
 
 Detection caches RT-DETRv2 4 × 4 proposals in clip-sized files. Export uses
-lossless ByteTrack and a default `--threshold` of 0.30. A tile is eligible for
-an empty-add check only if it has no MEVA object missing an adequate retained
-proposal; lower-scoring proposals do not affect eligibility. Export uses
+lossless ByteTrack and a default `--threshold` of 0.30. Each row starts with
+an outlined full keyframe, followed by a zoom without stretching. Activity
+rows show the same zoom over time and omit events without a labelled
+keyframe containing all mapped actors. Add and fix targets use integer
+full-frame XYXY coordinates from 0 to 1000. Add search windows expand to
+contain whole MEVA boxes and identical targets are deduplicated.
+
+A search window is eligible for a Nothing missing check only if it has no
+MEVA object missing an adequate retained proposal; lower-scoring proposals
+do not affect eligibility. Export uses
 `INTEL_OPENROUTER_API_KEY` and defaults to
-strict `qwen/qwen3.8-27b` for remove, 16-crop review sheets, and empty-add
-checks. Transient verification failures are retried after 1, 2 and 4 seconds.
+strict `qwen/qwen3.8-27b` for Remove and Nothing missing checks. Remove
+checks show one proposal on a full keyframe and in a zoom, for up to three
+keyframes. A Remove row requires every checked frame to be confirmed empty.
+Transient verification failures are retried after 1, 2 and 4 seconds.
 If all attempts fail, the check is recorded in the ledger and its candidate
 is skipped rather than treated as a negative.
 
 Export writes separate `train/` and `validation/` JSONL shards and a shared
 verification ledger. Rerun with the same arguments to reuse completed work.
-To change the cutoff or OpenRouter model, archive the shards, ledger, and
-`export-config.json` before rerunning with `--threshold` or `--verifier-model`.
-Detection checkpoints can be
-reused. Cached answers are used only for the same model. Alternative models
+For an existing tiled export, use a new output directory and copy only
+`sources.json` and `detections/` from the old output. Keep the source frames
+at the paths recorded in the checkpoints. Do the same when changing
+`--threshold` or `--verifier-model` to avoid mixing incompatible rows.
+Cached answers are used only for the same model. Alternative models
 do not request OpenRouter's distillable-text filter; only use one if its
 terms permit the intended use. Set `--budget` to the spend threshold;
 `--export-workers` allows concurrent clips, so leave room for requests
@@ -1243,17 +1253,17 @@ Keep the output outside the checkout.
 After a complete strict-Qwen export, package 300 human-review items:
 
 ```bash
-python -m alive_labeler.sft_audit --dataset "$HOME/halo-trace-share/meva-sft" \
+python -m alive_labeler.sft_audit --dataset "$HOME/halo-trace-share/meva-sft-full-frame" \
   --output "$HOME/halo-trace-share/meva-qwen-audit.zip"
 ```
 
 The seed-27 sample balances 150 remove and 150 nothing-missing rows across
-size bands and cameras where available. Nothing-missing tiles have no target
+size bands and cameras where available. Nothing-missing windows have no target
 box size. Unzip the package and select its JPEGs and
 `_annotations.coco.json` in the Intel testing dashboard's gallery uploader.
 The COCO `extra.user_tags` carry the Qwen decision and sampling metadata.
 For a remove, check every shown crop for a person, vehicle, or bike. For an
-empty-add, check whether any such object in the tile lacks an adequate box.
+empty-add, check whether any such object in the window lacks an adequate box.
 Use gallery tags `human_verdict:agree` and `human_verdict:disagree` to record
 judgments on the selected images. The package is not imported automatically.
 
