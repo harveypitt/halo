@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 from zipfile import ZipFile
 
 import pytest
+from datasets import Dataset, DatasetDict, load_from_disk
 from PIL import Image
 
 from alive_labeler.budget import check_router_budget, openrouter_cost
@@ -67,6 +68,7 @@ from alive_labeler.sft_trial import (
     threshold_sweep,
     track_targets,
 )
+from alive_labeler.sft_vehicle_filter import stage_training_dataset
 from alive_labeler.tile_sweep import (
     local_box,
     pad_for_stride,
@@ -84,6 +86,24 @@ from alive_labeler.track_activity import (
     run_clip,
     track_weights,
 )
+
+
+def test_vehicle_training_stage_reuses_train_and_selects_eval_rows(tmp_path):
+    source = tmp_path / "dataset"
+    DatasetDict(
+        train=Dataset.from_dict({"row": list(range(8665))}),
+        validation=Dataset.from_dict({"row": list(range(256))}),
+    ).save_to_disk(str(source))
+    indices = list(range(255, 0, -2))
+    (tmp_path / "eval-indices.json").write_text(json.dumps({"validation_indices": indices}))
+    target = tmp_path / "stage"
+    stage_training_dataset(tmp_path, target)
+
+    staged = load_from_disk(str(target))
+    assert len(staged["train"]) == 8665
+    assert list(staged["validation"]["row"]) == indices
+    train_arrow = next((source / "train").glob("*.arrow"))
+    assert (target / "train" / train_arrow.name).samefile(train_arrow)
 
 
 def test_qwen_audit_samples_by_type_band_and_camera():
