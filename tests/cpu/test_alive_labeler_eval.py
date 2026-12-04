@@ -41,6 +41,7 @@ from alive_labeler.sft_dataset import (
     export_pending,
     export_splits,
 )
+from alive_labeler.sft_remove_context import verify_track as verify_remove_context
 from alive_labeler.sft_trial import (
     activity_targets,
     add_candidates,
@@ -1017,6 +1018,35 @@ def test_sft_dataset_retries_transient_verification_errors_and_reuses_success(mo
     assert strict.batch((frame, [{}]))[1] == [1]
     assert calls[-1][0] == "qwen/qwen3.8-27b"
     assert calls[-1][1]["enforce_distillable_text"]
+
+
+def test_context_remove_rechecks_largest_box_per_temporal_segment(monkeypatch, tmp_path):
+    monkeypatch.setenv("INTEL_OPENROUTER_API_KEY", "test")
+    frame = tmp_path / "frame.jpg"
+    Image.new("RGB", (640, 360)).save(frame)
+    boxes = [{"frame": i, "box": [0, 0.2, width, 0.3]} for i, width in enumerate([0.03, 0.05, 0.06, 0.03, 0.03, 0.04])]
+    track = {"id": "T1", "boxes": boxes}
+    verify = DatasetVerifier(1, tmp_path)
+    answers = iter(["no", "yes", "no", "unknown", "no", "no", "no", "no", "no"])
+
+    def complete(content, **kwargs):
+        prompt, full, crop = content
+        assert "ANY part" in prompt["text"]
+        assert "If unsure, answer yes" in prompt["text"]
+        for image, expected_long_side in ((full, 640), (crop, 448)):
+            jpeg = base64.b64decode(image["image_url"]["url"].split(",", 1)[1])
+            with Image.open(io.BytesIO(jpeg)) as decoded:
+                assert max(decoded.size) == expected_long_side
+        return {
+            "choices": [{"message": {"content": next(answers)}, "finish_reason": "stop"}],
+            "usage": {"cost": 0.001},
+        }
+
+    verify.complete = complete
+    for name, expected in (("visible", "yes"), ("uncertain", "unclear"), ("empty", "no")):
+        verdict, records = verify_remove_context(verify, [frame] * len(boxes), track, tmp_path / name)
+        assert verdict == expected
+        assert [record["images"][0] for record in records] == [f"{name}/{i}-full.jpg" for i in (1, 2, 5)]
 
 
 def test_sft_dataset_exhausted_checks_are_unclear_but_auth_and_budget_fail(monkeypatch, tmp_path):
