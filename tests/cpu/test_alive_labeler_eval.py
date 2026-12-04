@@ -33,7 +33,14 @@ from alive_labeler.raw_qwen import completion, decode_boxes, mean_best_iou, pred
 from alive_labeler.sft_audit import Decision, clip_decisions, sample, write_package
 from alive_labeler.sft_audit_reviewer import overview as audit_overview
 from alive_labeler.sft_audit_reviewer import remove_view, tile_location, tile_view
-from alive_labeler.sft_dataset import DatasetVerifier, clip_rows, dataset_sources, export_pending, export_splits
+from alive_labeler.sft_dataset import (
+    DatasetVerifier,
+    clip_rows,
+    configure_export,
+    dataset_sources,
+    export_pending,
+    export_splits,
+)
 from alive_labeler.sft_trial import (
     activity_targets,
     add_candidates,
@@ -778,20 +785,23 @@ def test_sft_trial_groups_missing_boxes_and_gates_empty_tiles(tmp_path):
         track("covered", 0, box=[0.04, 0.04, 0.10, 0.10]),
         track("missing1", 0, box=[0.13, 0.08, 0.15, 0.12]),
         track("missing2", 0, box=[0.18, 0.08, 0.20, 0.12]),
+        track("needs_fix", 0, box=[0.4, 0.4, 0.5, 0.5]),
     ]
     clip = {"id": "clip", "width": 640, "height": 640, "frames": [{}], "tracks": truth}
     raw = [
-        track("match", 0, box=[0.04, 0.04, 0.10, 0.10], confidence=0.1),
+        track("match", 0, box=[0.04, 0.04, 0.10, 0.10], confidence=0.3),
+        track("loose", 0, box=[0.45, 0.4, 0.55, 0.5], confidence=0.3),
         track("possible_real", 0, box=[0.9, 0.90, 0.95, 0.95], confidence=0.04),
     ]
-    fixes, missing = observation_targets(clip, tracked(raw[:1], 1, preserve_unmatched=True))
-    assert not fixes
-    adds, empties, counts = add_candidates(clip, raw, 0.1, missing)
+    fixes, missing = observation_targets(clip, tracked(raw[:2], 1, preserve_unmatched=True))
+    assert len(fixes) == 1
+    adds, empties, counts = add_candidates(clip, raw, 0.3, missing)
     assert len(adds) == 1
     assert len(adds[0]["target"]) == counts["missed_boxes"] == 2
-    assert {row["tile"] for row in empties}.isdisjoint({adds[0]["tile"], 15})
-    assert counts["blocked_empty_tiles"] == 1
-    for predicted, actual in zip(added_tracks(adds), truth[1:], strict=True):
+    empty_tiles = {row["tile"]: row for row in empties}
+    assert empty_tiles.keys().isdisjoint({adds[0]["tile"], 5})
+    assert not empty_tiles[15]["proposals"]
+    for predicted, actual in zip(added_tracks(adds), truth[1:3], strict=True):
         assert predicted["boxes"][0]["box"] == pytest.approx(actual["boxes"][0]["box"], abs=0.001)
     frame = tmp_path / "frame.jpg"
     Image.new("RGB", (640, 640)).save(frame)
@@ -943,17 +953,28 @@ def test_sft_dataset_caps_teacher_verified_reviews_but_not_box_fixes(monkeypatch
                 context["fixes"][tid] = {0: {"frame": 0, "box": [100, 100, 300, 300]}}
 
     class Teacher:
+        answers = iter((False, True, True))
+
         def batch(self, job):
             _, tracks = job
             assert len(tracks) == 16
             return tracks, list(range(1, 4))
 
-    rows = list(clip_rows(context, [], [], Teacher()))
+        def covered(self, paths):
+            return next(self.answers)
+
+    empties = [{"tile": tile} for tile in range(4)]
+    monkeypatch.setattr(
+        "alive_labeler.sft_dataset.add_inputs",
+        lambda _frames, _directory, row: {"prompt": str(row["tile"]), "paths": [frame]},
+    )
+    rows = list(clip_rows(context, [], empties, Teacher()))
     assert [row[0] for row in rows].count("keep") == 20
     assert [row[0] for row in rows].count("fix_box") == 22
     assert [row[0] for row in rows].count("remove") == 20
     assert [row[0] for row in rows].count("review16") == 10
     assert all(row[-1] == [1, 2, 3] for row in rows if row[0] == "review16")
+    assert [row[2] for row in rows if row[0] == "empty_add"] == ["1", "2"]
 
 
 def test_sft_dataset_retries_transient_verification_errors_and_reuses_success(monkeypatch, tmp_path):
@@ -1033,13 +1054,17 @@ def test_sft_dataset_exports_row_provenance_and_refuses_mixed_model_shards(monke
     for cid in ("first", "second", "third"):
         (inputs / f"{cid}.json").write_text(json.dumps({"clip": {}, "raw": [], "frames": [str(frame)]}))
     monkeypatch.setattr(
-        "alive_labeler.sft_dataset.prepare_review", lambda *args: ({"dropped_activities": 0}, ([], [], None))
+        "alive_labeler.sft_dataset.prepare_review", lambda *args, **kwargs: ({"dropped_activities": 0}, ([], [], None))
     )
     monkeypatch.setattr(
         "alive_labeler.sft_dataset.clip_rows",
         lambda *args: iter([("activity", "n/a", "prompt", [frame, frame], [])]),
     )
     model = "google/gemini-4-neon"
+    configure_export(tmp_path, sources, 0.30)
+    configure_export(tmp_path, sources, 0.30)
+    with pytest.raises(ValueError, match="cutoff differs"):
+        configure_export(tmp_path, sources, 0.10)
     export_pending(tmp_path, sources, DatasetVerifier(1, tmp_path, model=model), workers=2)
     row = json.loads((tmp_path / "train" / "second.jsonl").read_text())
     assert row["metadata"] == {"verifier_model": model, "clip": "second", "type": "activity", "size_band": "n/a"}

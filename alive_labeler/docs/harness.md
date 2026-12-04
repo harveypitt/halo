@@ -1217,9 +1217,11 @@ python -m alive_labeler.sft_dataset detect "${args[@]}"
 python -m alive_labeler.sft_dataset export "${args[@]}"
 ```
 
-Detection caches RT-DETRv2 4 × 4 proposals in clip-sized files and keeps
-the lower scores for the empty-tile guard. Export uses the 0.10 cutoff and
-lossless ByteTrack. Export uses `INTEL_OPENROUTER_API_KEY` and defaults to
+Detection caches RT-DETRv2 4 × 4 proposals in clip-sized files. Export uses
+lossless ByteTrack and a default `--threshold` of 0.30. A tile is eligible for
+an empty-add check only if it has no MEVA object missing an adequate retained
+proposal; lower-scoring proposals do not affect eligibility. Export uses
+`INTEL_OPENROUTER_API_KEY` and defaults to
 strict `qwen/qwen3.8-27b` for remove, 16-crop review sheets, and empty-add
 checks. Transient verification failures are retried after 1, 2 and 4 seconds.
 If all attempts fail, the check is recorded in the ledger and its candidate
@@ -1227,8 +1229,9 @@ is skipped rather than treated as a negative.
 
 Export writes separate `train/` and `validation/` JSONL shards and a shared
 verification ledger. Rerun with the same arguments to reuse completed work.
-To switch OpenRouter models, archive the completed shards and ledger before
-rerunning with `--verifier-model <model-id>`. Detection checkpoints can be
+To change the cutoff or OpenRouter model, archive the shards, ledger, and
+`export-config.json` before rerunning with `--threshold` or `--verifier-model`.
+Detection checkpoints can be
 reused. Cached answers are used only for the same model. Alternative models
 do not request OpenRouter's distillable-text filter; only use one if its
 terms permit the intended use. Set `--budget` to the spend threshold;

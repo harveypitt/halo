@@ -33,7 +33,6 @@ THRESHOLDS = (0.01, 0.02, 0.03, 0.05, 0.10, 0.15, 0.25)
 REVIEW_THRESHOLD = 0.10
 GEMINI_NEON = "google/gemini-4-neon"
 FIX_IOU = 0.30
-EMPTY_GUARD_IOU = 0.10
 PROPOSED_HOLDOUT_CAMERAS = frozenset({"G299", "G419", "G474", "G475", "G476"})
 
 
@@ -432,8 +431,8 @@ def observation_targets(clip, tracks):
     return dict(fixes), {frame: boxes for frame, boxes in missing.items() if boxes}
 
 
-def prepare_review(clip, frames, raw, directory):
-    context = collect(clip, frames, at_threshold(raw, REVIEW_THRESHOLD), directory)
+def prepare_review(clip, frames, raw, directory, *, threshold=REVIEW_THRESHOLD):
+    context = collect(clip, frames, at_threshold(raw, threshold), directory)
     fixes, missing = observation_targets(clip, context["tracks"])
     context["fixes"] = fixes
     for tid, (kind, _) in context["outcomes"].items():
@@ -441,7 +440,7 @@ def prepare_review(clip, frames, raw, directory):
             context["outcomes"][tid] = ("fix_box", None)
         elif kind == "fix_box":
             context["outcomes"][tid] = ("unclear", None)
-    return context, add_candidates(clip, raw, REVIEW_THRESHOLD, missing)
+    return context, add_candidates(clip, raw, threshold, missing)
 
 
 def verify_candidate(row, context, verify):
@@ -627,11 +626,10 @@ def add_candidates(clip, raw, threshold, missing):
     width, height = clip["width"], clip["height"]
     grid = regions(width, height, 4)
     bounds = [[value / scale for value, scale in zip(region, (width, height) * 2, strict=True)] for region in grid]
-    retained, lower, truth = defaultdict(list), defaultdict(list), defaultdict(list)
-    for track in raw:
+    retained, truth = defaultdict(list), defaultdict(list)
+    for track in at_threshold(raw, threshold):
         row = track["boxes"][0]
-        bucket = retained if row["score"] >= threshold else lower
-        bucket[row["frame"]].append((track["class"], row["box"]))
+        retained[row["frame"]].append((track["class"], row["box"]))
     for track in clip["tracks"]:
         for row in track["boxes"]:
             truth[row["frame"]].append((track["class"], row["box"]))
@@ -659,10 +657,10 @@ def add_candidates(clip, raw, threshold, missing):
             ):
                 counts["clipped_boxes"] += 1
             targets[index].append({"decision": "add", "class": label, "box": coords})
-        uncovered = [
+        uncovered = missed + [
             box
-            for _, box in lower[frame]
-            if not any(iou(box, covered) >= EMPTY_GUARD_IOU for _, covered in (*proposals, *truth[frame]))
+            for label, box in truth[frame]
+            if not any(label == proposed and iou(box, covered) >= IOU_THRESHOLD for proposed, covered in proposals)
         ]
         for index, (region, bound) in enumerate(zip(grid, bounds, strict=True)):
             row = {
@@ -678,11 +676,8 @@ def add_candidates(clip, raw, threshold, missing):
                 heights = [frame_box([x / 1000 for x in target["box"]], bound) for target in row["target"]]
                 band = size_band(min(heights, key=lambda box: box[3] - box[1]), height)
                 positives.append({**row, "kind": "add", "band": band})
-            elif not any(overlaps(box, bound) for box in missed):
-                if any(overlaps(box, bound) for box in uncovered):
-                    counts["blocked_empty_tiles"] += 1
-                else:
-                    negatives.append({**row, "kind": "empty_add", "band": "empty"})
+            elif not any(overlaps(box, bound) for box in uncovered):
+                negatives.append({**row, "kind": "empty_add", "band": "empty"})
     return positives, negatives, counts
 
 

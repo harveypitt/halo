@@ -32,6 +32,7 @@ from alive_labeler.taxonomy import ACTIVITIES
 from alive_labeler.track_activity import overview
 
 SHEET_SIZE = 16
+DEFAULT_EXPORT_THRESHOLD = 0.30
 MAX_KEEP = 20
 MAX_REMOVE = 20
 MAX_SHEETS = 10
@@ -219,10 +220,12 @@ def clip_rows(context, additions, empties, verify):
                 break
 
 
-def export_clip(root, cid, input_path, metadata_path, shard, verify):
+def export_clip(root, cid, input_path, metadata_path, shard, verify, threshold):
     payload = load(input_path)
     frames = list(map(Path, payload["frames"]))
-    context, (additions, empties, _) = prepare_review(payload["clip"], frames, payload["raw"], root / "review" / cid)
+    context, (additions, empties, _) = prepare_review(
+        payload["clip"], frames, payload["raw"], root / "review" / cid, threshold=threshold
+    )
     counts, bands, activities = Counter(), defaultdict(Counter), Counter()
     partial = shard.with_suffix(".part")
     with partial.open("w") as output:
@@ -252,7 +255,21 @@ def export_clip(root, cid, input_path, metadata_path, shard, verify):
     )
 
 
-def export_pending(root, sources, verify, workers):
+def configure_export(root, sources, threshold):
+    config = root / "export-config.json"
+    settings = {"threshold": threshold}
+    if config.is_file():
+        if load(config) != settings:
+            raise ValueError("Export cutoff differs; move old shards and verification ledger aside before exporting")
+    elif (root / "verification.jsonl").exists() or any(
+        (root / split / f"{cid}.json").is_file() for split, ids in sources.items() for cid in ids
+    ):
+        raise ValueError("Export cutoff is unknown; move old shards and verification ledger aside before exporting")
+    else:
+        atomic_json(config, settings)
+
+
+def export_pending(root, sources, verify, workers, *, threshold=DEFAULT_EXPORT_THRESHOLD):
     jobs = []
     for split, ids in sources.items():
         directory = root / split
@@ -269,7 +286,7 @@ def export_pending(root, sources, verify, workers):
 
     def export(job):
         split, cid, detection, meta, shard = job
-        export_clip(root, cid, detection, meta, shard, verify)
+        export_clip(root, cid, detection, meta, shard, verify, threshold)
         print(f"exported {split} {cid}", flush=True)  # noqa: T201
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -319,6 +336,7 @@ def main():
     parser.add_argument("--pilot-results", type=Path)
     parser.add_argument("--chunk-size", type=int, default=8)
     parser.add_argument("--budget", type=float, default=7.75)
+    parser.add_argument("--threshold", type=float, default=DEFAULT_EXPORT_THRESHOLD, help="Export proposal cutoff")
     parser.add_argument(
         "--verifier-model", default=TEACHER, help="OpenRouter model ID for export (default: %(default)s)"
     )
@@ -326,6 +344,8 @@ def main():
     args = parser.parse_args()
     if args.chunk_size < 1 or args.export_workers < 1 or not 0 < args.budget <= 25:
         parser.error("chunk size and export workers must be positive and verification budget must be in (0, 25]")
+    if not 0 <= args.threshold <= 1:
+        parser.error("export threshold must be in [0, 1]")
     sources = dataset_sources(args.index, args.camera_split)
     root = args.output.resolve()
     (root / "detections").mkdir(parents=True, exist_ok=True)
@@ -341,14 +361,16 @@ def main():
         if not manifest.is_file():
             parser.error("run the detect stage before export")
         verify = DatasetVerifier(args.budget, root, model=args.verifier_model)
+        configure_export(root, sources, args.threshold)
         stats = root / "metrics.json"
         elapsed = load(stats)["export_wall_seconds"] if stats.is_file() else 0
         try:
-            export_pending(root, sources, verify, args.export_workers)
+            export_pending(root, sources, verify, args.export_workers, threshold=args.threshold)
         finally:
             report = export_splits(root, sources)
             report.update(
                 verifier_model=verify.model,
+                threshold=args.threshold,
                 router_usd=verify.spent,
                 export_wall_seconds=elapsed + monotonic() - started,
             )

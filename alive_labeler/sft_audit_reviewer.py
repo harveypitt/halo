@@ -75,6 +75,9 @@ def source_content(root, item, split):
 
 
 def review_items(root, items):
+    config = root / "export-config.json"
+    threshold = load(config)["threshold"] if config.is_file() else REVIEW_THRESHOLD
+
     @lru_cache(maxsize=8)
     def checkpoint(clip):
         return load(root / "detections" / f"{clip}.json")
@@ -82,7 +85,7 @@ def review_items(root, items):
     @lru_cache(maxsize=8)
     def tracks(clip):
         payload = checkpoint(clip)
-        return tracked(at_threshold(payload["raw"], REVIEW_THRESHOLD), len(payload["frames"]), preserve_unmatched=True)
+        return tracked(at_threshold(payload["raw"], threshold), len(payload["frames"]), preserve_unmatched=True)
 
     for item in items:
         clip = item["extra"]["clip"]
@@ -118,7 +121,7 @@ def review_items(root, items):
             bounds = [value / scale for value, scale in zip(region, frame.size * 2, strict=True)]
             boxes = [
                 tile_box(row["box"], bounds)
-                for track in at_threshold(payload["raw"], REVIEW_THRESHOLD)
+                for track in at_threshold(payload["raw"], threshold)
                 if (row := track["boxes"][0])["frame"] == keyframe and overlaps(row["box"], bounds)
             ]
             prompt = content[0]["text"]
