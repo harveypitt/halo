@@ -35,7 +35,7 @@ def context_crop(frame, box):
     return crop
 
 
-def verify_track(verify, frames, track, directory):
+def verify_track(verify, frames, track, directory, *, prompt=PROMPT):
     directory.mkdir(parents=True, exist_ok=True)
     records = []
     for row in context_keyframes(track):
@@ -45,7 +45,7 @@ def verify_track(verify, frames, track, directory):
         overview(frames, index, full, box)
         with Image.open(frames[index]) as frame:
             context_crop(frame.convert("RGB"), box).save(detail, quality=91)
-        record = verify.record((full, detail), PROMPT, empty_answer, 32)
+        record = verify.record((full, detail), prompt, empty_answer, 32)
         records.append(record)
     answers = [record.get("answer") for record in records]
     verdict = "yes" if False in answers else "no" if answers and all(answers) else "unclear"

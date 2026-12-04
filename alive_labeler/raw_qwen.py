@@ -108,11 +108,12 @@ def completion(
     max_tokens=8192,
     reasoning=None,
     repetition_penalty=None,
+    temperature=0,
 ):
     body = {
         "model": model,
         "messages": [{"role": "user", "content": content}],
-        "temperature": 0,
+        "temperature": temperature,
         "max_tokens": max_tokens,
         "stream": True,
         "stream_options": {"include_usage": True},

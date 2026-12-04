@@ -4,6 +4,7 @@ import json
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from urllib.error import HTTPError
 from zipfile import ZipFile
 
@@ -16,6 +17,7 @@ from alive_labeler.eval import evaluate
 from alive_labeler.falcon import Detection, FalconRequestError, falcon_detector, run_falcon
 from alive_labeler.falcon_grid import recall as grid_recall
 from alive_labeler.falcon_grid import regions as grid_regions
+from alive_labeler.handlabel_frames import select_clips
 from alive_labeler.metrics import score, score_events, track_motion
 from alive_labeler.meva import (
     ANNOTATION_REVISION,
@@ -48,6 +50,7 @@ from alive_labeler.sft_full_frame import (
     search_inputs,
     visible_activities,
 )
+from alive_labeler.sft_remove_second_opinion import PERSON, VEHICLE, decisions
 from alive_labeler.sft_remove_verify import verify_track as verify_remove_context
 from alive_labeler.sft_trial import (
     activity_targets,
@@ -1072,6 +1075,74 @@ def test_context_remove_rechecks_largest_box_per_temporal_segment(monkeypatch, t
         verdict, records = verify_remove_context(verify, [frame] * len(boxes), track, tmp_path / name)
         assert verdict == expected
         assert [record["images"][0] for record in records] == [f"{name}/{i}-full.jpg" for i in (1, 2, 5)]
+
+
+def test_handlabel_selection_uses_distinct_dates_and_held_out_cameras():
+    splits = {
+        "train": ["G299"],
+        "validation": ["G340", "G421", "G479", "G638"],
+        "test": ["G301", "G326", "G330", "G331", "G424", "G506"],
+    }
+    clips = [
+        f"2018-03-{day:02d}.14-00-00.14-05-00.school.{camera}"
+        for split in splits.values()
+        for camera in split
+        for day in range(5, 10)
+    ]
+    held_out = {clip for clip in clips if clip.startswith("2018-03-05") and clip.endswith("G326")}
+    plan = select_clips(clips, splits, held_out)
+    assert plan == select_clips(reversed(clips), splits, held_out)
+    assert set(plan) >= held_out
+    assert len(plan) == 30
+    counts = Counter()
+    for clip, (split, keys) in plan.items():
+        camera = clip.rsplit(".", 1)[1]
+        assert camera in splits[split]
+        assert len(keys) in (4, 8)
+        assert keys[0] == 0 and keys[-1] == 7 and keys == sorted(set(keys))
+        counts[camera] += len(keys)
+    assert counts == dict.fromkeys(splits["validation"] + splits["test"], 20)
+    assert len({clip.split(".", 1)[0] for clip in plan if clip.endswith("G479")}) == 3
+    one_day_camera = [clip for clip in clips if not clip.endswith("G479")] + [
+        f"2018-03-05.{hour:02d}-00-00.{hour:02d}-05-00.hospital.G479" for hour in (10, 12, 14)
+    ]
+    assert (
+        sum(
+            len(keys)
+            for clip, (_, keys) in select_clips(one_day_camera, splits, held_out).items()
+            if clip.endswith("G479")
+        )
+        == 20
+    )
+
+
+def test_remove_second_opinion_uses_separate_conservative_checks(tmp_path):
+    frame = tmp_path / "frame.jpg"
+    Image.new("RGB", (160, 90)).save(frame)
+    track = {"id": "T1", "boxes": [{"frame": index, "box": [0, 0, 0.2, 0.2]} for index in range(2)]}
+
+    class Verify:
+        def record(self, images, prompt, parse, max_tokens):
+            assert images[0].exists() and images[1].exists()
+            assert "If unsure, answer yes" in prompt
+            if prompt == VEHICLE and images[0].name == "1-full.jpg":
+                return {"answer": parse("yes")}
+            if prompt == PERSON:
+                return {}
+            return {"answer": parse("no")}
+
+    checks = {"original": "no", "sample-1": "no", "sample-2": "no"}
+    for name, prompt in (("vehicle", VEHICLE), ("person", PERSON)):
+        checks[name], _ = verify_remove_context(Verify(), [frame, frame], track, tmp_path / name, prompt=prompt)
+    assert checks["vehicle"] == "yes"
+    assert checks["person"] == "unclear"
+    assert decisions(checks) == {
+        "original": True,
+        "vehicle": False,
+        "vehicle_and_person": False,
+        "sampled_twice": True,
+    }
+    assert not decisions({**checks, "sample-2": "unclear"})["sampled_twice"]
 
 
 def test_sft_dataset_exhausted_checks_are_unclear_but_auth_and_budget_fail(monkeypatch, tmp_path):
