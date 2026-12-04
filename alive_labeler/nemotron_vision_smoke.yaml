@@ -1,0 +1,35 @@
+model_name_or_path: /mnt/halo/nemotron-lightning-vision-init
+trust_remote_code: false
+moe_balancing: bias_update
+dataset:
+- /mnt/halo/balanced
+conversation_field: conversation
+assistant_message_template: "<|im_start|>assistant\n"
+pad_token: <unk>
+train_on_completions_only: true
+packing: false
+max_length: 8192
+remove_unused_columns: false
+use_peft: false
+freeze_layers_patterns:
+- "language_model.*"
+- "vision_model.*"
+bf16: true
+seed: 27
+data_seed: 27
+max_steps: 5
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 2
+gradient_checkpointing: true
+learning_rate: 5.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 1
+eval_strategy: "no"
+output_dir: /mnt/halo/nemotron-vision-smoke
+save_strategy: steps
+save_steps: 5
+save_only_model: true
+logging_steps: 1
+logging_first_step: true
+logging_nan_inf_filter: false
+report_to: none
