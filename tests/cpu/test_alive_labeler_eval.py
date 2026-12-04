@@ -30,6 +30,7 @@ from alive_labeler.pilot import no_teacher_route, review_usage
 from alive_labeler.raw_benchmark import collect, stitch, tiles, tracked
 from alive_labeler.raw_benchmark import run as run_raw_benchmark
 from alive_labeler.raw_qwen import completion, decode_boxes, mean_best_iou, predict_clip
+from alive_labeler.sft_audit import Decision, clip_decisions, sample, write_package
 from alive_labeler.sft_dataset import DatasetVerifier, clip_rows, dataset_sources, export_pending, export_splits
 from alive_labeler.sft_trial import (
     activity_targets,
@@ -63,6 +64,57 @@ from alive_labeler.track_activity import (
     run_clip,
     track_weights,
 )
+
+
+def test_qwen_audit_samples_by_type_band_and_camera():
+    population = [
+        Decision("train", f"clip.G{camera}", offset, kind, band)
+        for kind, bands in (("remove", ("<40", "≥100")), ("empty_add", ("n/a",)))
+        for band in bands
+        for camera in range(2)
+        for offset in range(12)
+    ]
+    picks = sample(population, per_type=4)
+    assert picks == sample(population, per_type=4, seed=27)
+    assert len(picks) == len(set(picks)) == 8
+    assert len({(p.kind, p.band, p.camera) for p in picks}) == 6
+    with pytest.raises(ValueError, match="empty_add"):
+        sample([p for p in population if p.kind == "remove"], per_type=4)
+
+
+def test_qwen_audit_exports_dashboard_coco_tags(tmp_path):
+    split = tmp_path / "validation"
+    split.mkdir()
+    clip = "clip.G421"
+    (split / f"{clip}.json").write_text("{}")
+    tile, context = tmp_path / "tile.jpg", tmp_path / "context.jpg"
+    Image.new("RGB", (32, 30)).save(tile)
+    Image.new("RGB", (64, 48)).save(context)
+    rows = [
+        halo_row("Review activities", (tile, context), []),
+        halo_row("Image 1 shows an enlarged tile with numbered proposals.", (tile, context), []),
+    ]
+    (split / f"{clip}.jsonl").write_text("\n".join(map(json.dumps, rows)) + "\n")
+    decisions = list(clip_decisions(tmp_path, "validation", clip))
+    assert len(decisions) == 1
+    assert decisions[0].kind == "empty_add"
+    output = tmp_path / "audit.zip"
+    write_package(tmp_path, output, decisions)
+    with ZipFile(output) as archive:
+        coco = json.loads(archive.read("_annotations.coco.json"))
+        [item] = coco["images"]
+        assert item["file_name"] == "audit-001.jpg"
+        assert item["extra"]["user_tags"] == [
+            "audit_type:empty_add",
+            "qwen_verdict:nothing-missing",
+            "camera:G421",
+            "clip:clip.G421",
+            "size_band:n/a",
+            "split:validation",
+        ]
+        with Image.open(io.BytesIO(archive.read("images/audit-001.jpg"))) as image:
+            assert image.size == (96, 48)
+
 
 BOX = [0.1, 0.1, 0.3, 0.3]
 OTHER = [0.5, 0.5, 0.8, 0.8]

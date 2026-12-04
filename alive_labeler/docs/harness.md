@@ -1237,6 +1237,23 @@ already in flight. Rows and metrics record the selected model. If export
 runs before detection finishes, rerun it to pick up the remaining clips.
 Keep the output outside the checkout.
 
+After a complete strict-Qwen export, package 300 human-review items:
+
+```bash
+python -m alive_labeler.sft_audit --dataset "$HOME/halo-trace-share/meva-sft" \
+  --output "$HOME/halo-trace-share/meva-qwen-audit.zip"
+```
+
+The seed-27 sample balances 150 remove and 150 nothing-missing rows across
+size bands and cameras where available. Nothing-missing tiles have no target
+box size. Unzip the package and select its JPEGs and
+`_annotations.coco.json` in the Intel testing dashboard's gallery uploader.
+The COCO `extra.user_tags` carry the Qwen decision and sampling metadata.
+For a remove, check every shown crop for a person, vehicle, or bike. For an
+empty-add, check whether any such object in the tile lacks an adequate box.
+Use gallery tags `human_verdict:agree` and `human_verdict:disagree` to record
+judgments on the selected images. The package is not imported automatically.
+
 For GPU detection, install the Modal CLI with the local harness dependencies
 (`pillow`, `pyyaml`, and `scipy`) and make the Modal token pair available.
 Use two existing CPU checkpoints to compare GPU inference on the same images
