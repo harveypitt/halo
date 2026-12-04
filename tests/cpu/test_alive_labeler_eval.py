@@ -4,6 +4,7 @@ import json
 import shutil
 import subprocess
 import sys
+from urllib.error import HTTPError
 from zipfile import ZipFile
 
 import pytest
@@ -29,7 +30,7 @@ from alive_labeler.pilot import no_teacher_route, review_usage
 from alive_labeler.raw_benchmark import collect, stitch, tiles, tracked
 from alive_labeler.raw_benchmark import run as run_raw_benchmark
 from alive_labeler.raw_qwen import completion, decode_boxes, mean_best_iou, predict_clip
-from alive_labeler.sft_dataset import clip_rows, dataset_sources
+from alive_labeler.sft_dataset import DatasetVerifier, clip_rows, dataset_sources, export_pending, export_splits
 from alive_labeler.sft_trial import (
     activity_targets,
     add_candidates,
@@ -876,6 +877,98 @@ def test_sft_dataset_caps_teacher_verified_reviews_but_not_box_fixes(monkeypatch
     assert [row[0] for row in rows].count("remove") == 20
     assert [row[0] for row in rows].count("review16") == 10
     assert all(row[-1] == [1, 2, 3] for row in rows if row[0] == "review16")
+
+
+def test_sft_dataset_retries_transient_verification_errors_and_reuses_success(monkeypatch, tmp_path):
+    monkeypatch.setenv("INTEL_OPENROUTER_API_KEY", "test")
+    frame = tmp_path / "input.jpg"
+    frame.write_bytes(b"test")
+    delays = []
+    monkeypatch.setattr("alive_labeler.sft_dataset.sleep", delays.append)
+    errors = iter([TimeoutError("timed out"), HTTPError("https://example.test", 429, "rate limited", {}, None)])
+    calls = []
+
+    def complete(*args, **kwargs):
+        calls.append((args[2], kwargs["provider"], kwargs["reasoning"]))
+        if error := next(errors, None):
+            raise error
+        return {
+            "choices": [{"message": {"content": "[1]"}, "finish_reason": "stop"}],
+            "usage": {"cost": 0.01},
+        }
+
+    monkeypatch.setattr("alive_labeler.sft_trial.completion", complete)
+    model = "google/gemini-4-neon"
+    verify = DatasetVerifier(1, tmp_path, model=model)
+    assert verify.batch((frame, [{}]))[1] == [1]
+    assert delays == [1, 2]
+    assert calls == [(model, {"require_parameters": True}, {"effort": "minimal"})] * 3
+    assert DatasetVerifier(1, tmp_path, model=model).batch((frame, [{}]))[1] == [1]
+    assert len(calls) == 3
+    strict = DatasetVerifier(1, tmp_path)
+    assert strict.spent == 0.01
+    assert strict.batch((frame, [{}]))[1] == [1]
+    assert calls[-1][0] == "qwen/qwen3.8-27b"
+    assert calls[-1][1]["enforce_distillable_text"]
+
+
+def test_sft_dataset_exhausted_checks_are_unclear_but_auth_and_budget_fail(monkeypatch, tmp_path):
+    monkeypatch.setenv("INTEL_OPENROUTER_API_KEY", "test")
+    frame, tile, sheet = (tmp_path / f"{name}.jpg" for name in ("frame", "tile", "sheet"))
+    for path in (frame, tile, sheet):
+        path.write_bytes(b"test")
+    delays = []
+    monkeypatch.setattr("alive_labeler.sft_dataset.sleep", delays.append)
+    verify = DatasetVerifier(1, tmp_path)
+
+    def timeout(*args, **kwargs):
+        raise TimeoutError("The read operation timed out")
+
+    verify.complete = timeout
+    assert not verify(frame)
+    assert not verify.covered((tile, frame))
+    assert verify.batch((sheet, [{}]))[1] is None
+    assert delays == [1, 2, 4] * 3
+    records = [json.loads(line) for line in verify.ledger.read_text().splitlines()]
+    assert len(records) == 3
+    assert all("timed out" in r["error"] and "answer" not in r for r in records)
+
+    def unauthorized(*args, **kwargs):
+        raise HTTPError("https://example.test", 401, "unauthorized", {}, None)
+
+    resumed = DatasetVerifier(1, tmp_path)
+    resumed.complete = unauthorized
+    with pytest.raises(RuntimeError, match="HTTP Error 401"):
+        resumed(frame)
+    resumed.spent = 1
+    with pytest.raises(RuntimeError, match="budget reached"):
+        resumed(frame)
+    assert delays == [1, 2, 4] * 3
+
+
+def test_sft_dataset_exports_row_provenance_and_refuses_mixed_model_shards(monkeypatch, tmp_path):
+    monkeypatch.setenv("INTEL_OPENROUTER_API_KEY", "test")
+    sources = {"train": ["first", "second"], "validation": ["third"]}
+    inputs = tmp_path / "detections"
+    inputs.mkdir()
+    frame = tmp_path / "frame.jpg"
+    frame.write_bytes(b"image")
+    for cid in ("first", "second", "third"):
+        (inputs / f"{cid}.json").write_text(json.dumps({"clip": {}, "raw": [], "frames": [str(frame)]}))
+    monkeypatch.setattr(
+        "alive_labeler.sft_dataset.prepare_review", lambda *args: ({"dropped_activities": 0}, ([], [], None))
+    )
+    monkeypatch.setattr(
+        "alive_labeler.sft_dataset.clip_rows",
+        lambda *args: iter([("activity", "n/a", "prompt", [frame, frame], [])]),
+    )
+    model = "google/gemini-4-neon"
+    export_pending(tmp_path, sources, DatasetVerifier(1, tmp_path, model=model), workers=2)
+    row = json.loads((tmp_path / "train" / "second.jsonl").read_text())
+    assert row["metadata"] == {"verifier_model": model, "clip": "second", "type": "activity", "size_band": "n/a"}
+    assert export_splits(tmp_path, sources)["train"]["rows"] == {"activity": 2}
+    with pytest.raises(ValueError, match="move old shards aside"):
+        export_pending(tmp_path, sources, DatasetVerifier(1, tmp_path), workers=2)
 
 
 def test_sft_trial_interleaves_sizes_before_repeating_a_band():

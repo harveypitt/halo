@@ -13,6 +13,10 @@ from alive_labeler.media import image_block
 from alive_labeler.metrics import iou
 
 
+class IncompleteCompletionError(ValueError):
+    pass
+
+
 def grounding_prompt(classes, frame_count, *, box_format="qwen"):
     key, order = ("box_2d", "ymin,xmin,ymax,xmax") if box_format == "gemini" else ("bbox_2d", "x1,y1,x2,y2")
     schema = f'[{{"{key}":[{order}],"label":"class"}}]'
@@ -146,7 +150,7 @@ def completion(
                 if choice["finish_reason"]:
                     finish_reason = choice["finish_reason"]
     if finish_reason is None:
-        raise ValueError("Completion stream ended before a finish reason")
+        raise IncompleteCompletionError("Completion stream ended before a finish reason")
     return {**result, "choices": [{"message": {"content": "".join(text)}, "finish_reason": finish_reason}]}
 
 

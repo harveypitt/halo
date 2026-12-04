@@ -3,13 +3,17 @@ import json
 import re
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from http.client import IncompleteRead
 from itertools import batched, zip_longest
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
+from urllib.error import HTTPError, URLError
 
 from PIL import Image
 
 from alive_labeler.meva import ANNOTATION_REVISION, PILOT, Source, prepare_pilot
+from alive_labeler.pilot import TEACHER
+from alive_labeler.raw_qwen import IncompleteCompletionError
 from alive_labeler.sft_trial import (
     Detector,
     Verifier,
@@ -32,18 +36,30 @@ MAX_KEEP = 20
 MAX_REMOVE = 20
 MAX_SHEETS = 10
 MAX_EMPTY_ADD = 2
+VERIFIER_BACKOFF_SECONDS = (1, 2, 4)
 
 
 class DatasetVerifier(Verifier):
-    def __init__(self, budget, root):
-        super().__init__(budget, root)
+    def __init__(self, budget, root, *, model=TEACHER):
+        super().__init__(budget, root, model=model)
         self.cached = {key: record for key, record in self.cached.items() if not record.get("error")}
 
-    def record(self, paths, prompt, parse, max_tokens):
-        record = super().record(paths, prompt, parse, max_tokens)
-        if record.get("error"):
-            raise RuntimeError(f"Strict verification failed: {record['error']}")
-        return record
+    def send(self, content, max_tokens):
+        delays = iter(VERIFIER_BACKOFF_SECONDS)
+        while True:
+            try:
+                return super().send(content, max_tokens)
+            except HTTPError as exc:
+                if exc.code not in (408, 429) and not 500 <= exc.code < 600:
+                    raise RuntimeError(f"Verification failed: {exc}") from exc
+                failure = exc
+            except (URLError, TimeoutError, ConnectionError, IncompleteRead, IncompleteCompletionError) as exc:
+                failure = exc
+            except ValueError as exc:
+                raise RuntimeError(f"Verification failed: {exc}") from exc
+            if (delay := next(delays, None)) is None:
+                raise URLError(failure) from failure
+            sleep(delay)
 
 
 def dataset_sources(index, split_path):
@@ -211,7 +227,14 @@ def export_clip(root, cid, input_path, metadata_path, shard, verify):
     partial = shard.with_suffix(".part")
     with partial.open("w") as output:
         for kind, band, prompt, paths, target in clip_rows(context, additions, empties, verify):
-            output.write(json.dumps(halo_row(prompt, paths, target)) + "\n")
+            row = halo_row(prompt, paths, target)
+            row["metadata"] = {
+                "verifier_model": verify.model,
+                "clip": cid,
+                "type": kind,
+                "size_band": band,
+            }
+            output.write(json.dumps(row) + "\n")
             counts[kind] += 1
             bands[kind][band] += 1
             if kind == "activity":
@@ -220,6 +243,7 @@ def export_clip(root, cid, input_path, metadata_path, shard, verify):
     atomic_json(
         metadata_path,
         {
+            "verifier_model": verify.model,
             "rows": counts,
             "size_bands": bands,
             "activities": activities,
@@ -228,7 +252,33 @@ def export_clip(root, cid, input_path, metadata_path, shard, verify):
     )
 
 
-def export_splits(root, sources, verify=None):
+def export_pending(root, sources, verify, workers):
+    jobs = []
+    for split, ids in sources.items():
+        directory = root / split
+        directory.mkdir(exist_ok=True)
+        for cid in ids:
+            detection = root / "detections" / f"{cid}.json"
+            meta, shard = directory / f"{cid}.json", directory / f"{cid}.jsonl"
+            if meta.is_file() and shard.is_file():
+                model = load(meta).get("verifier_model", TEACHER)
+                if model != verify.model:
+                    raise ValueError(f"{split}/{cid} was verified by {model}; move old shards aside before exporting")
+            elif detection.is_file():
+                jobs.append((split, cid, detection, meta, shard))
+
+    def export(job):
+        split, cid, detection, meta, shard = job
+        export_clip(root, cid, detection, meta, shard, verify)
+        print(f"exported {split} {cid}", flush=True)  # noqa: T201
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for chunk in batched(jobs, workers * 2):
+            for _ in pool.map(export, chunk):
+                pass
+
+
+def export_splits(root, sources):
     report = {}
     for split, ids in sources.items():
         counts, bands, activities = Counter(), defaultdict(Counter), Counter(dict.fromkeys(ACTIVITIES, 0))
@@ -236,13 +286,9 @@ def export_splits(root, sources, verify=None):
         shards.mkdir(exist_ok=True)
         complete, dropped = 0, 0
         for cid in ids:
-            detection = root / "detections" / f"{cid}.json"
             meta, shard = shards / f"{cid}.json", shards / f"{cid}.jsonl"
             if not (meta.is_file() and shard.is_file()):
-                if verify is None or not detection.is_file():
-                    continue
-                export_clip(root, cid, detection, meta, shard, verify)
-                print(f"exported {split} {cid}", flush=True)  # noqa: T201
+                continue
             stats = load(meta)
             complete += 1
             dropped += stats["dropped_activities"]
@@ -273,9 +319,13 @@ def main():
     parser.add_argument("--pilot-results", type=Path)
     parser.add_argument("--chunk-size", type=int, default=8)
     parser.add_argument("--budget", type=float, default=7.75)
+    parser.add_argument(
+        "--verifier-model", default=TEACHER, help="OpenRouter model ID for export (default: %(default)s)"
+    )
+    parser.add_argument("--export-workers", type=int, default=1, help="Number of clips exported concurrently")
     args = parser.parse_args()
-    if args.chunk_size < 1 or not 0 < args.budget <= 7.75:
-        parser.error("chunk size must be positive and verification budget must be in (0, 7.75]")
+    if args.chunk_size < 1 or args.export_workers < 1 or not 0 < args.budget <= 25:
+        parser.error("chunk size and export workers must be positive and verification budget must be in (0, 25]")
     sources = dataset_sources(args.index, args.camera_split)
     root = args.output.resolve()
     (root / "detections").mkdir(parents=True, exist_ok=True)
@@ -290,14 +340,18 @@ def main():
         started = monotonic()
         if not manifest.is_file():
             parser.error("run the detect stage before export")
-        verify = DatasetVerifier(args.budget, root)
+        verify = DatasetVerifier(args.budget, root, model=args.verifier_model)
         stats = root / "metrics.json"
         elapsed = load(stats)["export_wall_seconds"] if stats.is_file() else 0
         try:
-            export_splits(root, sources, verify)
+            export_pending(root, sources, verify, args.export_workers)
         finally:
             report = export_splits(root, sources)
-            report.update(router_usd=verify.spent, export_wall_seconds=elapsed + monotonic() - started)
+            report.update(
+                verifier_model=verify.model,
+                router_usd=verify.spent,
+                export_wall_seconds=elapsed + monotonic() - started,
+            )
             if (detection_metrics := root / "detection-metrics.json").is_file():
                 report.update(load(detection_metrics))
             atomic_json(stats, report)

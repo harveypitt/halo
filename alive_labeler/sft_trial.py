@@ -31,6 +31,7 @@ ADD_KINDS = ("add", "empty_add")
 BATCH_SIZE = 64
 THRESHOLDS = (0.01, 0.02, 0.03, 0.05, 0.10, 0.15, 0.25)
 REVIEW_THRESHOLD = 0.10
+GEMINI_NEON = "google/gemini-4-neon"
 FIX_IOU = 0.30
 EMPTY_GUARD_IOU = 0.10
 PROPOSED_HOLDOUT_CAMERAS = frozenset({"G299", "G419", "G474", "G475", "G476"})
@@ -286,9 +287,10 @@ def singleton_sheet(image, tracks, path):
 
 
 class Verifier:
-    def __init__(self, budget, root):
+    def __init__(self, budget, root, *, model=TEACHER):
         self.budget = budget
         self.root = root
+        self.model = model
         self.spent = 0.0
         self.counts = Counter()
         self.lock = Lock()
@@ -297,17 +299,25 @@ class Verifier:
         if self.ledger.exists():
             for line in self.ledger.read_text().splitlines():
                 record = json.loads(line)
-                self.cached[record["images"][0]] = record
+                if record.get("verifier_model", TEACHER) == model:
+                    self.cached[record["images"][0]] = record
                 self.spent += openrouter_cost(record.get("usage") or {}) or 0
+        provider = STRICT if model == TEACHER else {"require_parameters": True}
+        reasoning = {"effort": "minimal"} if model == GEMINI_NEON else None
         self.complete = partial(
-            completion, OPENROUTER, os.environ["INTEL_OPENROUTER_API_KEY"], TEACHER, provider=STRICT
+            completion,
+            OPENROUTER,
+            os.environ["INTEL_OPENROUTER_API_KEY"],
+            model,
+            provider=provider,
+            reasoning=reasoning,
         )
 
     def send(self, content, max_tokens):
         with self.lock:
             if self.spent >= self.budget:
                 raise RuntimeError("Router verification budget reached")
-        response = self.complete(content, max_tokens=max_tokens)
+        response = self.complete(content, max_tokens=max(128, max_tokens) if self.model == GEMINI_NEON else max_tokens)
         cost = openrouter_cost(response.get("usage") or {})
         if cost is None or not isfinite(cost) or cost < 0:
             raise RuntimeError("OpenRouter did not report a valid verification cost")
@@ -320,6 +330,7 @@ class Verifier:
         record = self.cached.get(key)
         if record is None:
             record = ask(partial(self.send, max_tokens=max_tokens), prompt, paths, parse, self.root)
+            record["verifier_model"] = self.model
             with self.lock:
                 with self.ledger.open("a") as out:
                     out.write(json.dumps(record) + "\n")
