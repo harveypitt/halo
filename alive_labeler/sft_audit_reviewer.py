@@ -49,13 +49,10 @@ def remove_view(frame, box):
     return jpeg(crop, crop.size)
 
 
-def tile_view(frame, region, boxes):
+def tile_view(frame, region):
     tile = frame.crop(region)
     tile.thumbnail((600, 600), Image.Resampling.LANCZOS)
-    overlay = ImageDraw.Draw(tile, "RGBA")
-    for box in boxes:
-        overlay.rectangle(pixels(box, tile), outline=(130, 232, 248, 90), width=1)
-    return jpeg(tile, tile.size)
+    return jpeg(tile, tile.size), tile.size
 
 
 def tile_location(directory, images):
@@ -128,8 +125,9 @@ def review_items(root, items):
             original = json.JSONDecoder().raw_decode(prompt.split("Proposal numbers and classes: ", 1)[1])[0]
             if len(original) != len(boxes):
                 raise ValueError(f"Reconstructed proposals differ for audit item {item['id']}")
+            detail, size = tile_view(frame, region)
             views.append(
-                {"frame": keyframe, "detail": tile_view(frame, region, boxes), "context": overview(frame, bounds)}
+                {"frame": keyframe, "detail": detail, "context": overview(frame, bounds), "boxes": boxes, "size": size}
             )
         else:
             raise ValueError(f"Unexpected audit decision: {kind}")

@@ -130,12 +130,15 @@ def test_qwen_audit_reviewer_matches_pair_and_preserves_context(tmp_path):
     box = (0.25, 0.25, 0.5, 0.5)
     crop = remove_view(frame, box)
     overview = audit_overview(frame, box)
-    tile = tile_view(frame, (0, 0, 120, 80), [box])
-    for data, dimensions in ((crop, (120, 89)), (overview, (240, 180)), (tile, (120, 80))):
+    tile, size = tile_view(frame, (0, 0, 120, 80))
+    assert size == (120, 80)
+    for data, dimensions in ((crop, (120, 89)), (overview, (240, 180)), (tile, size)):
         with Image.open(io.BytesIO(base64.b64decode(data.split(",", 1)[1]))) as image:
             assert image.size == dimensions
             assert image.format == "JPEG"
             image.load()
+            if data == tile:
+                assert all(low == high for low, high in image.getextrema())
 
 
 BOX = [0.1, 0.1, 0.3, 0.3]
