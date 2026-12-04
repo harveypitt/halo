@@ -1117,14 +1117,18 @@ def test_sft_dataset_exports_row_provenance_and_refuses_mixed_model_shards(monke
     frame.write_bytes(b"image")
     for cid in ("first", "second", "third"):
         (inputs / f"{cid}.json").write_text(json.dumps({"clip": {}, "raw": [], "frames": [str(frame)]}))
-    monkeypatch.setattr(
-        "alive_labeler.sft_dataset.prepare_review",
-        lambda *args, **kwargs: ({"clip": {"events": []}, "mapping": {}, "tracks": []}, ([], [], None)),
-    )
-    monkeypatch.setattr(
-        "alive_labeler.sft_dataset.clip_rows",
-        lambda *args: iter([("activity", "n/a", "prompt", [frame, frame], [])]),
-    )
+
+    def prepare(clip, frames, raw, directory, **kwargs):
+        directory.mkdir(parents=True)
+        return {"clip": {"events": []}, "mapping": {}, "tracks": [], "directory": directory}, ([], [], None)
+
+    def render(context, *args):
+        image = context["directory"] / "activity.jpg"
+        image.write_bytes(frame.read_bytes())
+        yield "activity", "n/a", "prompt", [image, image], []
+
+    monkeypatch.setattr("alive_labeler.sft_dataset.prepare_review", prepare)
+    monkeypatch.setattr("alive_labeler.sft_dataset.clip_rows", render)
     model = "google/gemini-4-neon"
     configure_export(tmp_path, sources, 0.30)
     configure_export(tmp_path, sources, 0.30)
@@ -1136,9 +1140,11 @@ def test_sft_dataset_exports_row_provenance_and_refuses_mixed_model_shards(monke
     with pytest.raises(ValueError, match="row format differs"):
         configure_export(tmp_path, sources, 0.30)
     settings.write_text(json.dumps({"threshold": 0.30, "row_format": ROW_FORMAT}))
-    export_pending(tmp_path, sources, DatasetVerifier(1, tmp_path, model=model), workers=2)
+    export_pending(tmp_path, sources, DatasetVerifier(1, tmp_path, model=model), workers=2, discard_review_images=True)
     row = json.loads((tmp_path / "train" / "second.jsonl").read_text())
     assert row["metadata"] == {"verifier_model": model, "clip": "second", "type": "activity", "size_band": "n/a"}
+    assert list((tmp_path / "review").iterdir()) == []
+    assert json.loads(row["conversation"])[0]["content"][1]["image"] == "data:image/jpeg;base64,aW1hZ2U="
     assert export_splits(tmp_path, sources)["train"]["rows"] == {"activity": 2}
     with pytest.raises(ValueError, match="move old shards aside"):
         export_pending(tmp_path, sources, DatasetVerifier(1, tmp_path), workers=2)

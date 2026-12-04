@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from http.client import IncompleteRead
 from itertools import batched, zip_longest
 from pathlib import Path
+from shutil import rmtree
 from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
 
@@ -250,7 +251,7 @@ def configure_export(root, sources, threshold):
         atomic_json(config, settings)
 
 
-def export_pending(root, sources, verify, workers, *, threshold=DEFAULT_EXPORT_THRESHOLD):
+def export_pending(root, sources, verify, workers, *, threshold=DEFAULT_EXPORT_THRESHOLD, discard_review_images=False):
     jobs = []
     for split, ids in sources.items():
         directory = root / split
@@ -268,6 +269,8 @@ def export_pending(root, sources, verify, workers, *, threshold=DEFAULT_EXPORT_T
     def export(job):
         split, cid, detection, meta, shard = job
         export_clip(root, cid, detection, meta, shard, verify, threshold)
+        if discard_review_images:
+            rmtree(root / "review" / cid)
         print(f"exported {split} {cid}", flush=True)  # noqa: T201
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -322,6 +325,7 @@ def main():
         "--verifier-model", default=TEACHER, help="OpenRouter model ID for export (default: %(default)s)"
     )
     parser.add_argument("--export-workers", type=int, default=1, help="Number of clips exported concurrently")
+    parser.add_argument("--discard-review-images", action="store_true", help="Discard rendered JPEGs after each clip")
     args = parser.parse_args()
     if args.chunk_size < 1 or args.export_workers < 1 or not 0 < args.budget <= 25:
         parser.error("chunk size and export workers must be positive and verification budget must be in (0, 25]")
@@ -346,7 +350,14 @@ def main():
         stats = root / "metrics.json"
         elapsed = load(stats)["export_wall_seconds"] if stats.is_file() else 0
         try:
-            export_pending(root, sources, verify, args.export_workers, threshold=args.threshold)
+            export_pending(
+                root,
+                sources,
+                verify,
+                args.export_workers,
+                threshold=args.threshold,
+                discard_review_images=args.discard_review_images,
+            )
         finally:
             report = export_splits(root, sources)
             report.update(
