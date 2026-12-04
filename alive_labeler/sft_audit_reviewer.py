@@ -74,10 +74,7 @@ def source_content(root, item, split):
         return json.loads(json.loads(shard.readline())["conversation"])[0]["content"]
 
 
-def review_items(root, items):
-    config = root / "export-config.json"
-    threshold = load(config)["threshold"] if config.is_file() else REVIEW_THRESHOLD
-
+def review_items(root, items, threshold):
     @lru_cache(maxsize=8)
     def checkpoint(clip):
         return load(root / "detections" / f"{clip}.json")
@@ -137,6 +134,16 @@ def review_items(root, items):
         yield {"id": item["id"], **tags, "views": views}
 
 
+def review_page(root, items):
+    config = root / "export-config.json"
+    cutoff = load(config)["threshold"] if config.is_file() else None
+    storage_key = "meva-qwen-seed27-audit-v1" if cutoff is None else f"meva-qwen-seed27-audit-cutoff-{cutoff}-v1"
+    threshold = REVIEW_THRESHOLD if cutoff is None else cutoff
+    page = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")
+    data = json.dumps(list(review_items(root, items, threshold)), separators=(",", ":")).replace("<", "\\u003c")
+    return page.replace("/* AUDIT_STORAGE_KEY */", json.dumps(storage_key)).replace("/* AUDIT_ITEMS */", data)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Render an existing Qwen COCO audit as a single offline review page")
     parser.add_argument("--dataset", type=Path, required=True)
@@ -145,10 +152,9 @@ def main():
     args = parser.parse_args()
     with ZipFile(args.audit) as archive:
         items = json.loads(archive.read("_annotations.coco.json"))["images"]
-    page = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")
-    data = json.dumps(list(review_items(args.dataset, items)), separators=(",", ":")).replace("<", "\\u003c")
+    page = review_page(args.dataset, items)
     with args.output.open("x", encoding="utf-8") as output:
-        output.write(page.replace("/* AUDIT_ITEMS */", data))
+        output.write(page)
 
 
 if __name__ == "__main__":

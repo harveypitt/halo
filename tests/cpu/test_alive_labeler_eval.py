@@ -32,7 +32,7 @@ from alive_labeler.raw_benchmark import run as run_raw_benchmark
 from alive_labeler.raw_qwen import completion, decode_boxes, mean_best_iou, predict_clip
 from alive_labeler.sft_audit import Decision, clip_decisions, sample, write_package
 from alive_labeler.sft_audit_reviewer import overview as audit_overview
-from alive_labeler.sft_audit_reviewer import remove_view, tile_location, tile_view
+from alive_labeler.sft_audit_reviewer import remove_view, review_page, tile_location, tile_view
 from alive_labeler.sft_dataset import (
     DatasetVerifier,
     clip_rows,
@@ -146,6 +146,15 @@ def test_qwen_audit_reviewer_matches_pair_and_preserves_context(tmp_path):
             image.load()
             if data == tile:
                 assert all(low == high for low, high in image.getextrema())
+
+
+def test_qwen_audit_reviewer_preserves_legacy_storage_and_isolates_new_cutoff(tmp_path):
+    legacy = 'const storageKey = "meva-qwen-seed27-audit-v1";'
+    assert legacy in review_page(tmp_path, [])
+    (tmp_path / "export-config.json").write_text(json.dumps({"threshold": 0.30}))
+    page = review_page(tmp_path, [])
+    assert legacy not in page
+    assert 'const storageKey = "meva-qwen-seed27-audit-cutoff-0.3-v1";' in page
 
 
 BOX = [0.1, 0.1, 0.3, 0.3]
