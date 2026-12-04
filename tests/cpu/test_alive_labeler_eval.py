@@ -31,6 +31,8 @@ from alive_labeler.raw_benchmark import collect, stitch, tiles, tracked
 from alive_labeler.raw_benchmark import run as run_raw_benchmark
 from alive_labeler.raw_qwen import completion, decode_boxes, mean_best_iou, predict_clip
 from alive_labeler.sft_audit import Decision, clip_decisions, sample, write_package
+from alive_labeler.sft_audit_reviewer import overview as audit_overview
+from alive_labeler.sft_audit_reviewer import remove_view, tile_location, tile_view
 from alive_labeler.sft_dataset import DatasetVerifier, clip_rows, dataset_sources, export_pending, export_splits
 from alive_labeler.sft_trial import (
     activity_targets,
@@ -114,6 +116,26 @@ def test_qwen_audit_exports_dashboard_coco_tags(tmp_path):
         ]
         with Image.open(io.BytesIO(archive.read("images/audit-001.jpg"))) as image:
             assert image.size == (96, 48)
+
+
+def test_qwen_audit_reviewer_matches_pair_and_preserves_context(tmp_path):
+    def uri(data):
+        return "data:image/jpeg;base64," + base64.b64encode(data).decode()
+
+    for i in (0, 1):
+        (tmp_path / f"add-{i}-3-tile.jpg").write_bytes(b"same tile")
+        (tmp_path / f"add-{i}-3-frame.jpg").write_bytes(f"context-{i}".encode())
+    assert tile_location(tmp_path, [uri(b"same tile"), uri(b"context-1")]) == (1, 3)
+    frame = Image.new("RGB", (240, 180), (80, 80, 80))
+    box = (0.25, 0.25, 0.5, 0.5)
+    crop = remove_view(frame, box)
+    overview = audit_overview(frame, box)
+    tile = tile_view(frame, (0, 0, 120, 80), [box])
+    for data, dimensions in ((crop, (120, 89)), (overview, (240, 180)), (tile, (120, 80))):
+        with Image.open(io.BytesIO(base64.b64decode(data.split(",", 1)[1]))) as image:
+            assert image.size == dimensions
+            assert image.format == "JPEG"
+            image.load()
 
 
 BOX = [0.1, 0.1, 0.3, 0.3]
