@@ -200,7 +200,13 @@ def evaluate(checkpoint: str = "", limit_per_task: int = 4):
     val = load_from_disk(str(DATASET_DIR))["validation"]
 
     def generate(msgs: list[dict], tools: list | None, max_new_tokens: int = 128) -> str:
-        kwargs = {"tokenize": True, "add_generation_prompt": True, "return_tensors": "pt", "return_dict": True}
+        kwargs = {
+            "tokenize": True,
+            "add_generation_prompt": True,
+            "enable_thinking": False,
+            "return_tensors": "pt",
+            "return_dict": True,
+        }
         if tools:
             kwargs["tools"] = tools
         inputs = processor.apply_chat_template(msgs, **kwargs).to(model.device)
