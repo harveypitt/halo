@@ -11,10 +11,13 @@ ROWS = [
     ("Oracle + fix", 73.0, 14.1, 49.8, 11.2, False),
     ("Oracle + fix + add", 92.0, 32.6, 68.0, 11.4, False),
     ("Base Qwen3-VL-4B", 48.5, 6.9, 18.8, 10.0, False),
+    ("Nemotron Stage 1 (projector-only, own review)", 46.4, 6.9, 30.7, 7.5, True),
+    ("Nemotron Stage 1 (projector-only, review + zoom)", 46.4, 6.5, 29.0, 7.5, True),
     ("Zoom LoRA (Qwen3-VL-4B)", 58.9, 9.0, 26.7, 13.4, False),
     ("Nemotron Stage 2 (own review only)", 54.2, 9.2, 22.8, 12.0, True),
     ("Nemotron Stage 2 (own review + zoom)", 55.9, 5.6, 15.4, 10.7, True),
     ("LoRA v1 + fixed tiles (shared review)", 59.3, 9.8, 37.4, 13.7, False),
+    ("Nemotron Stage 1 + selected crop (shared review)", 57.8, 9.9, 41.2, 13.9, True),
     ("Zoom LoRA + selected crop (shared review)", 59.8, 9.1, 40.3, 13.4, False),
     ("Nemotron Stage 2 + selected crop (shared review)", 59.0, 6.9, 35.2, 12.2, True),
     ("Zoom LoRA + forced tile (shared review)", 61.9, 8.3, 38.7, 12.8, False),
@@ -148,7 +151,7 @@ def build_html() -> str:
 </head>
 <body>
   <h1>MEVA search ablation</h1>
-  <div class="subtitle">118 validation clips | 944 keyframes | shared-review arms use identical v1 post-review tracks | Nemotron 3.5 Lightning Stage 2 highlighted</div>
+  <div class="subtitle">118 validation clips | 944 keyframes | shared-review arms use identical v1 post-review tracks | Nemotron 3.5 Lightning highlighted</div>
   <table>
     <colgroup>
       <col class="c-label" />
@@ -187,7 +190,7 @@ def main():
             "--disable-gpu",
             "--no-sandbox",
             "--hide-scrollbars",
-            "--window-size=1540,700",
+            "--window-size=1540,840",
             "--force-device-scale-factor=2",
             f"--screenshot={out_png}",
             f"file://{out_html}",

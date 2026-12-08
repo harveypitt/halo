@@ -316,11 +316,20 @@ def _extract_zoom_bounds(msg: dict, fallback: list[float]) -> tuple[list[float],
     memory=32768,
     timeout=3600,
 )
-def eval_shard(shard_idx: int, num_shards: int = 4, concurrency: int = 24, force: bool = False) -> dict:
+def eval_shard(
+    shard_idx: int,
+    num_shards: int = 4,
+    concurrency: int = 24,
+    force: bool = False,
+    ckpt_subpath: str = "nemotron-stage2-v1-ckpt/checkpoint-658",
+    out_subpath: str = "nemotron-stage2-meva-eval-v1",
+) -> dict:
     import httpx
     from PIL import Image
 
-    out_dir = OUT_ROOT / f"shard-0{shard_idx}"
+    ckpt_path = ROOT / ckpt_subpath
+    out_root = ROOT / out_subpath
+    out_dir = out_root / f"shard-0{shard_idx}"
     out_dir.mkdir(parents=True, exist_ok=True)
     done_marker = out_dir / "usage.json"
     if done_marker.exists() and not force:
@@ -333,7 +342,7 @@ def eval_shard(shard_idx: int, num_shards: int = 4, concurrency: int = 24, force
 
     # Deterministic strided shard split
     shard_cids = [cid for i, cid in enumerate(sample_cids) if i % num_shards == shard_idx]
-    print(f"[shard {shard_idx}] assigned {len(shard_cids)} clips", flush=True)
+    print(f"[shard {shard_idx}] assigned {len(shard_cids)} clips | ckpt={ckpt_path}", flush=True)
 
     # Start vLLM server (log to file to avoid 64KB subprocess.PIPE deadlock)
     vllm_bin = shutil.which("vllm") or "/usr/local/bin/vllm"
@@ -344,7 +353,7 @@ def eval_shard(shard_idx: int, num_shards: int = 4, concurrency: int = 24, force
         [
             vllm_bin,
             "serve",
-            str(CKPT_PATH),
+            str(ckpt_path),
             "--trust-remote-code",
             "--mamba-ssm-cache-dtype",
             "float32",
@@ -388,7 +397,7 @@ def eval_shard(shard_idx: int, num_shards: int = 4, concurrency: int = 24, force
     print(f"[shard {shard_idx}] vLLM ready in {t_ready:.1f}s", flush=True)
 
     usage_totals = {"prompt_tokens": 0, "completion_tokens": 0, "requests": 0, "errors": 0}
-    model_id = str(CKPT_PATH)
+    model_id = str(ckpt_path)
 
     async def post_chat(client: httpx.AsyncClient, payload: dict) -> dict:
         payload = {
@@ -635,10 +644,18 @@ def eval_shard(shard_idx: int, num_shards: int = 4, concurrency: int = 24, force
 
 
 @app.function(image=cpu_image, volumes={str(ROOT): volume}, cpu=4, memory=16384, timeout=300)
-def score_all(metrics_py: str, num_shards: int = 4) -> dict:
+def score_all(
+    metrics_py: str,
+    num_shards: int = 4,
+    ckpt_subpath: str = "nemotron-stage2-v1-ckpt/checkpoint-658",
+    out_subpath: str = "nemotron-stage2-meva-eval-v1",
+    label_prefix: str = "Nemotron Stage 2",
+) -> dict:
     import sys
 
     volume.reload()
+    ckpt_path = ROOT / ckpt_subpath
+    out_root = ROOT / out_subpath
     mod_dir = Path("/tmp/score_mods/alive_labeler")
     mod_dir.mkdir(parents=True, exist_ok=True)
     (mod_dir / "__init__.py").write_text("")
@@ -657,7 +674,7 @@ def score_all(metrics_py: str, num_shards: int = 4) -> dict:
     shard_usages = []
 
     for sh in range(num_shards):
-        sdir = OUT_ROOT / f"shard-0{sh}"
+        sdir = out_root / f"shard-0{sh}"
         shard_usages.append(json.loads((sdir / "usage.json").read_text()))
         own_post_review.update(json.loads((sdir / "own-post-review-tracks.json").read_text()))
         for line in (sdir / "own-selected-search.jsonl").read_text().splitlines():
@@ -716,10 +733,10 @@ def score_all(metrics_py: str, num_shards: int = 4) -> dict:
     sh_forced_tracks, sh_forced_stats = apply_adds(shared_tracks, sh_forced_rows)
 
     arms = [
-        ("Nemotron Stage 2 (own review only)", own_post_review, {}),
-        ("Nemotron Stage 2 (own review + zoom)", own_sel_tracks, own_sel_stats),
-        ("Nemotron Stage 2 + selected crop (shared review)", sh_sel_tracks, sh_sel_stats),
-        ("Nemotron Stage 2 + forced tile (shared review)", sh_forced_tracks, sh_forced_stats),
+        (f"{label_prefix} (own review only)", own_post_review, {}),
+        (f"{label_prefix} (own review + zoom)", own_sel_tracks, own_sel_stats),
+        (f"{label_prefix} + selected crop (shared review)", sh_sel_tracks, sh_sel_stats),
+        (f"{label_prefix} + forced tile (shared review)", sh_forced_tracks, sh_forced_stats),
     ]
     results = {}
     for name, preds, stats in arms:
@@ -747,24 +764,47 @@ def score_all(metrics_py: str, num_shards: int = 4) -> dict:
     summary = {
         "clips": len(gt),
         "keyframes": len(gt) * 8,
-        "checkpoint": str(CKPT_PATH),
+        "checkpoint": str(ckpt_path),
         "arms": results,
         "shards": shard_usages,
         "total_gpu_seconds": round(total_gpu_s, 1),
         "estimated_gpu_cost_usd": round(total_gpu_s * 0.001386, 2),
     }
-    (OUT_ROOT / "summary.json").write_text(json.dumps(summary, indent=2))
+    (out_root / "summary.json").write_text(json.dumps(summary, indent=2))
     volume.commit()
     return summary
 
 
 @app.local_entrypoint()
-def main(num_shards: int = 4, concurrency: int = 24, force: bool = False):
+def main(
+    num_shards: int = 4,
+    concurrency: int = 24,
+    force: bool = False,
+    ckpt_subpath: str = "nemotron-stage2-v1-ckpt/checkpoint-658",
+    out_subpath: str = "nemotron-stage2-meva-eval-v1",
+    label_prefix: str = "Nemotron Stage 2",
+):
     repo = "/home/ubuntu/repos/halo-private"
     metrics_py = subprocess.check_output(["git", "show", "origin/work:alive_labeler/metrics.py"], cwd=repo, text=True)
-    handles = [eval_shard.spawn(i, num_shards=num_shards, concurrency=concurrency, force=force) for i in range(num_shards)]
+    handles = [
+        eval_shard.spawn(
+            i,
+            num_shards=num_shards,
+            concurrency=concurrency,
+            force=force,
+            ckpt_subpath=ckpt_subpath,
+            out_subpath=out_subpath,
+        )
+        for i in range(num_shards)
+    ]
     usages = [h.get() for h in handles]
     print("All shards finished:", json.dumps(usages, indent=2))
-    summary = score_all.remote(metrics_py, num_shards=num_shards)
+    summary = score_all.remote(
+        metrics_py,
+        num_shards=num_shards,
+        ckpt_subpath=ckpt_subpath,
+        out_subpath=out_subpath,
+        label_prefix=label_prefix,
+    )
     print("\n=== FINAL SUMMARY ===")
     print(json.dumps(summary, indent=2))
