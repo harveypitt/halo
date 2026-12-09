@@ -951,6 +951,7 @@ def score_all_196() -> dict:
         ("nemotron-stage3-hl", "Nemotron Stage 3b HL"),
         ("nemotron-stage3-hl-bal", "Nemotron Stage 3c HL-bal"),
         ("qwen-stage3-hl", "Qwen Stage 3b HL"),
+        ("nemotron-stage4-grpo", "Nemotron Stage 4 GRPO"),
     ]:
         tdir = HL_ROOT / "preds_19_v2" / tag
         if (tdir / "review.jsonl").exists():
@@ -1018,6 +1019,8 @@ def main(
     eval_stage3c_and_qwen: bool = False,
     stage3_hl_bal_ckpt: str = "nemotron-stage3-hl-bal-v1-ckpt/checkpoint-165",
     qwen_stage3_hl_model: str = "qwen-stage3-hl-v1-merged",
+    stage4_grpo_only: bool = False,
+    stage4_grpo_ckpt: str = "nemotron-stage4-grpo-v1-ckpt/checkpoint-87",
 ):
     repo = Path("/home/ubuntu/repos/halo-private")
     coco = json.loads(Path("/tmp/hand_labelled/annotations/instances_default.json").read_text())
@@ -1035,8 +1038,10 @@ def main(
         print("Saved local report to /tmp/hand_labelled_benchmark_report.json")
         return
 
-    if stage2b_only or stage3_only or stage3_hl_only:
-        if stage3_hl_only:
+    if stage2b_only or stage3_only or stage3_hl_only or stage4_grpo_only:
+        if stage4_grpo_only:
+            tag, ckpt = "nemotron-stage4-grpo", stage4_grpo_ckpt
+        elif stage3_hl_only:
             tag, ckpt = "nemotron-stage3-hl", stage3_hl_ckpt
         elif stage3_only:
             tag, ckpt = "nemotron-stage3-smpo", stage3_ckpt
