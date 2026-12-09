@@ -25,17 +25,19 @@ Evaluated on untouched held-out **`TEST_116`** (`116` frames, `6` unseen cameras
 
 ```bash
 make -C relabel-harness test
-make -C relabel-harness eval-7rows
+make -C relabel-harness download-data
+make -C relabel-harness evals
 make -C relabel-harness chart
 ```
 
-Training runs on `4x H200` via Modal (`make -C relabel-harness train-qwen36-sft`, ~15 min); unit tests run locally on CPU in `<1s` with zero extra installs.
+Training runs on `4x H200` via Modal (`make -C relabel-harness train MODEL=qwen36`, ~15 min; `MODEL=qwen4b` for 4B); checkpoints & datasets live on Hugging Face (`harveypitt/relabel-qwen3.6-35b-a3b-sft`, `harveypitt/relabel-qwen3-vl-4b-sft`, `harveypitt/relabel-cctv-datasets`).
 
 ## What it builds on
 
 - White Circle Halo `1.3.1` (`https://github.com/whitecircle/halo`)
-- `Qwen/Qwen3.6-35B-A3B` and `Qwen/Qwen3-VL-4B-Instruct`
-- MEVA public CCTV dataset (`https://mevadata.org`) and VisDrone-DET
+- `Qwen/Qwen3.6-35B-A3B` and `Qwen/Qwen3-VL-4B-Instruct` (Apache 2.0)
+- **MEVA** (CC BY 4.0, Kitware / IARPA DIVA) — Corona et al., *"MEVA: A Large-Scale Multiview, Multimodal Video Dataset for Activity Detection,"* IEEE/CVF WACV 2021 (`https://mevadata.org`)
+- **VisDrone-DET** (CC BY-NC-SA 3.0, AISKYEYE Team) — Zhu et al., *"Detection and Tracking Meet Drones Challenge,"* IEEE TPAMI 2021 (`https://github.com/VisDrone/VisDrone-Dataset`)
 
 ## Limits
 
