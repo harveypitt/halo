@@ -540,9 +540,18 @@ async def _run_eval_19_via_vllm(
     async with httpx.AsyncClient(timeout=180.0) as client:
         for ci, cid in enumerate(clips, 1):
             t_clip = time.time()
-            cdir = HL_ROOT / "inputs" / cid
+            cdir = (
+                (HL_ROOT / "inputs" / cid)
+                if (HL_ROOT / "inputs" / cid / "draft.json").exists()
+                else (ROOT / "meva-validation-inputs" / cid)
+            )
             draft_tracks = json.loads((cdir / "draft.json").read_text())
-            imgs = {k: Image.open(cdir / f"{k:06d}.jpg").convert("RGB") for k in range(8)}
+            imgs = {
+                k: Image.open(
+                    (cdir / f"{k:06d}.jpg") if (cdir / f"{k:06d}.jpg").exists() else (cdir / f"{k}.jpg")
+                ).convert("RGB")
+                for k in range(8)
+            }
             w, h = imgs[0].size
 
             # 1. Review all draft tracks (up to 3 sampled keyframes per track)
@@ -911,6 +920,24 @@ def score_all_196() -> dict:
         nem2_rev[c] = _apply_reviews(drafts[c], revs, apply_fix=True)
         nem2_full[c] = _apply_adds(nem2_rev[c], srch, add_score=0.25)
 
+    # Nemotron Stage 2b (optional, scored across all 30 clips if present)
+    n2b_dir = HL_ROOT / "preds_19_v2" / "nemotron-stage2b"
+    nem2b_arms: list[tuple[str, dict]] = []
+    if (n2b_dir / "review.jsonl").exists():
+        n2b_rev, n2b_search = load_19("nemotron-stage2b")
+        nem2b_rem, nem2b_rev_t, nem2b_full = {}, {}, {}
+        for c in all_cids:
+            revs = n2b_rev[c]
+            srch = n2b_search[c]
+            nem2b_rem[c] = _apply_reviews(drafts[c], revs, apply_fix=False)
+            nem2b_rev_t[c] = _apply_reviews(drafts[c], revs, apply_fix=True)
+            nem2b_full[c] = _apply_adds(nem2b_rev_t[c], srch, add_score=0.25)
+        nem2b_arms = [
+            ("Nemotron Stage 2b (own review, remove-only)", nem2b_rem),
+            ("Nemotron Stage 2b (own review only)", nem2b_rev_t),
+            ("Nemotron Stage 2b (own rev + zoom, add=0.25)", nem2b_full),
+        ]
+
     arms = [
         ("RT-DETR 0.30 + ByteTrack", drafts),
         ("Base Qwen3-VL-4B (review + search)", qwen_base_full),
@@ -921,7 +948,7 @@ def score_all_196() -> dict:
         ("Nemotron Stage 2 (own review, remove-only)", nem2_rem),
         ("Nemotron Stage 2 (own review only)", nem2_rev),
         ("Nemotron Stage 2 (own rev + zoom, add=0.25)", nem2_full),
-    ]
+    ] + nem2b_arms
 
     report = {}
     for split_name, split_keys in [
@@ -949,10 +976,20 @@ def score_all_196() -> dict:
 
 
 @app.local_entrypoint()
-def main(force: bool = False):
+def main(force: bool = False, stage2b_only: bool = False, stage2b_ckpt: str = "nemotron-stage2b-v1-ckpt/checkpoint-501"):
     repo = Path("/home/ubuntu/repos/halo-private")
     coco = json.loads(Path("/tmp/hand_labelled/annotations/instances_default.json").read_text())
     all_clips = sorted({re.match(r"^(.*)-kf(\d+)\.jpg$", im["file_name"]).group(1) for im in coco["images"]})
+
+    if stage2b_only:
+        print(f"Evaluating Nemotron Stage 2b ({stage2b_ckpt}) on all {len(all_clips)} hand-labelled clips...")
+        res = eval_nemotron_19.remote(all_clips, "nemotron-stage2b", stage2b_ckpt, force=force)
+        print("Stage 2b eval finished:", json.dumps(res, indent=2))
+        report = score_all_196.remote()
+        Path("/tmp/hand_labelled_benchmark_report.json").write_text(json.dumps(report, indent=2))
+        print("Saved local report to /tmp/hand_labelled_benchmark_report.json")
+        return
+
     existing = {line.strip().split("/")[-1] for line in Path("/tmp/val_inputs_ls.txt").read_text().splitlines() if line.strip()}
     missing = [c for c in all_clips if c not in existing]
     print(f"Total hand-labelled clips: {len(all_clips)} | already in val: {len(all_clips) - len(missing)} | to prep & eval: {len(missing)}")
