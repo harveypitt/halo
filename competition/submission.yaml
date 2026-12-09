@@ -80,8 +80,9 @@ artifacts:
 agents:
   - {name: "Devin", model: "Devin (Cognition AI)"}
 notes: >-
-  Private working branch ft-nemotron. HuggingFace checkpoint/dataset URLs, public writeup URL, and
-  X post will be added before final_review is set to true.
+  Private working branch ft-nemotron. HuggingFace checkpoint and dataset are uploaded and public;
+  public writeup URL (source in competition/WRITEUP.md) and X post will be added before
+  final_review is set to true.
 limitations: >-
   Grafted vision tower fix_box coordinates remain slightly noisier than RT-DETR's original boxes
   on unseen cameras, so remove-only + deterministic NMS@0.70 is used at inference. Vehicle AP50
