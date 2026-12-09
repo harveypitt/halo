@@ -1,6 +1,6 @@
 #!/usr/bin/env python
-"""Nemotron-H's Mamba scan against upstream's and against each document run alone, and the values upstream's trainer
-reads differently from the release and both engines. ``in_proj`` is scaled up where a row must cross: at stock init a
+"""Nemotron-H's Mamba scan against upstream's and against each document run alone, the time-step limit both engines
+apply, and Radio's layer scale, which neither reads. ``in_proj`` is scaled up where a row must cross: at stock init a
 crossed boundary moves the logits by rounding alone."""
 
 from types import ModuleType, SimpleNamespace
@@ -26,7 +26,14 @@ from halo.model_loading.lazy_safetensors.materialization import init_checkpoint_
 from halo.model_loading.model_preparation import apply_family_patches, auto_load_model
 from halo.models.attention.tree import resolve_tree_plan_options
 from halo.models.families import nemotron_h
-from halo.models.families.nemotron_h import apply_nemotron_h_patches
+from halo.models.families.nemotron_h import (
+    UPSTREAM_MAMBA2_CHUNK_SCAN,
+    UPSTREAM_MAMBA2_MIXER_FORWARD,
+    UPSTREAM_MAMBA2_SPLIT_CONV1D_SCAN_COMBINED,
+    UPSTREAM_PEFT_MAMBA_TARGET_CHECK,
+    UPSTREAM_RADIO_LAYER_SCALE_INIT,
+    apply_nemotron_h_patches,
+)
 from halo.models.segment_markers import reject_pipeline_packed_rows, segment_markers_for
 from tests.common.models import TINY_NEMOTRON_H_CONFIG
 from tests.common.nemotron_h import write_tiny_hub_checkpoint
@@ -37,16 +44,14 @@ _SEED = 1234
 _COMPOSITE = TINY_MOE_VLM_FAMILIES["nemotron_h_omni"]
 _MIXER = nemotron_modeling.NemotronHMamba2Mixer
 _SCALE = radio_modeling.RadioLayerScale
-# The module's attributes as a fresh process holds them; workers collect before any test runs a patch.
+# Not read off the modules here: a test module collected earlier may have built a tiny Nemotron-H, which patches them.
 _STOCK_ATTRIBUTES = {
-    (nemotron_modeling, "mamba2_chunk_scan"): nemotron_modeling.mamba2_chunk_scan,
-    (nemotron_modeling, "mamba2_split_conv1d_scan_combined"): nemotron_modeling.mamba2_split_conv1d_scan_combined,
-    (_MIXER, "__init__"): _MIXER.__init__,
-    (_MIXER, "forward"): _MIXER.forward,
-    (_SCALE, "__init__"): _SCALE.__init__,
-    (peft_tuners_utils, "_check_lora_target_modules_mamba"): peft_tuners_utils._check_lora_target_modules_mamba,
+    (nemotron_modeling, "mamba2_chunk_scan"): UPSTREAM_MAMBA2_CHUNK_SCAN,
+    (nemotron_modeling, "mamba2_split_conv1d_scan_combined"): UPSTREAM_MAMBA2_SPLIT_CONV1D_SCAN_COMBINED,
+    (_MIXER, "forward"): UPSTREAM_MAMBA2_MIXER_FORWARD,
+    (_SCALE, "__init__"): UPSTREAM_RADIO_LAYER_SCALE_INIT,
+    (peft_tuners_utils, "_check_lora_target_modules_mamba"): UPSTREAM_PEFT_MAMBA_TARGET_CHECK,
 }
-_STOCK_SCAN = nemotron_modeling.mamba2_chunk_scan
 _HEADS, _HEAD_DIM, _STATE, _GROUPS, _CHUNK = 8, 8, 8, 2, 8
 _LENGTHS = (20, 7, 33, 8, 1)
 # fp32 rounding of a sum over a chunk, against upstream's and against a document alone.
@@ -172,7 +177,7 @@ def _row_vs_alone(model, row: dict, lengths: tuple[int, ...], **kwargs) -> float
 def test_the_grouped_body_equals_upstreams(batch, length):
     """Output and every input's gradient, at each way a row meets the chunk grid."""
     inputs = _scan_inputs(batch, length, requires_grad=True)
-    upstream = _STOCK_SCAN(**inputs, **_scan_arguments())
+    upstream = UPSTREAM_MAMBA2_CHUNK_SCAN(**inputs, **_scan_arguments())
     upstream_grads = torch.autograd.grad(upstream.pow(2).sum(), list(inputs.values()))
     ours = nemotron_h._document_chunk_scan(**inputs, **_scan_arguments())
     grads = torch.autograd.grad(ours.pow(2).sum(), list(inputs.values()))
@@ -184,11 +189,11 @@ def test_the_grouped_body_equals_upstreams(batch, length):
 
 def test_the_grouped_body_carries_a_cached_state_as_upstreams():
     inputs = _scan_inputs(1, 24)
-    upstream, upstream_final = _STOCK_SCAN(**inputs, **_scan_arguments(return_final_states=True))
+    upstream, upstream_final = UPSTREAM_MAMBA2_CHUNK_SCAN(**inputs, **_scan_arguments(return_final_states=True))
     ours, final = nemotron_h._document_chunk_scan(**inputs, **_scan_arguments(return_final_states=True))
     assert _rel(ours, upstream) < _EXACT and _rel(final, upstream_final) < _EXACT
     start = torch.randn(1, _HEADS, _HEAD_DIM, _STATE, generator=torch.Generator().manual_seed(_SEED))
-    upstream = _STOCK_SCAN(**inputs, **_scan_arguments(initial_states=start))
+    upstream = UPSTREAM_MAMBA2_CHUNK_SCAN(**inputs, **_scan_arguments(initial_states=start))
     ours = nemotron_h._document_chunk_scan(**inputs, **_scan_arguments(initial_states=start))
     assert _rel(ours, upstream) < _EXACT
 
@@ -197,10 +202,10 @@ def test_a_document_equals_itself_alone_and_the_whole_row_does_not():
     lengths = _LENGTHS
     inputs = _scan_inputs(1, sum(lengths), requires_grad=True)
     spans = _spans_of(lengths)
-    alone = torch.cat(_alone(_STOCK_SCAN, inputs, spans), dim=1)
+    alone = torch.cat(_alone(UPSTREAM_MAMBA2_CHUNK_SCAN, inputs, spans), dim=1)
     documents = nemotron_h._document_chunk_scan(**inputs, **_scan_arguments(), seq_idx=_seq_idx(lengths))
     assert _rel(documents, alone) < _EXACT
-    whole = _STOCK_SCAN(**inputs, **_scan_arguments())
+    whole = UPSTREAM_MAMBA2_CHUNK_SCAN(**inputs, **_scan_arguments())
     assert _rel(whole, alone) > _CROSSED
 
     tensors = list(inputs.values())
@@ -216,7 +221,7 @@ def test_documents_of_several_rows_stay_on_their_rows():
     documents = nemotron_h._document_chunk_scan(**inputs, **_scan_arguments(), seq_idx=seq_idx)
     for row, lengths in enumerate(rows):
         spans = _spans_of(lengths, row)
-        alone = torch.cat(_alone(_STOCK_SCAN, inputs, spans), dim=1)
+        alone = torch.cat(_alone(UPSTREAM_MAMBA2_CHUNK_SCAN, inputs, spans), dim=1)
         assert _rel(documents[row : row + 1], alone) < _EXACT
 
 
@@ -226,7 +231,7 @@ def test_a_row_of_one_document_takes_no_layout(monkeypatch):
     inputs = _scan_inputs(2, 24)
     seq_idx = torch.zeros(2, 24, dtype=torch.int32)
     out = nemotron_h._document_chunk_scan(**inputs, **_scan_arguments(), seq_idx=seq_idx)
-    assert _rel(out, _STOCK_SCAN(**inputs, **_scan_arguments())) < _EXACT
+    assert _rel(out, UPSTREAM_MAMBA2_CHUNK_SCAN(**inputs, **_scan_arguments())) < _EXACT
 
 
 @pytest.mark.parametrize(
@@ -296,9 +301,12 @@ def test_without_its_markers_the_row_crosses(patched):
     assert _row_vs_alone(_crossing_model(), row, _LENGTHS) > _CROSSED
 
 
-def test_upstreams_scan_crosses_under_the_same_markers(stock):
-    """The conv keeps the row apart and upstream's scan swallows ``seq_idx``, so only the patch isolates it."""
-    assert _row_vs_alone(_crossing_model(), _packed_row(_LENGTHS), _LENGTHS) > _CROSSED
+def test_upstreams_scan_refuses_the_same_markers_off_cuda(stock):
+    """The conv keeps the row apart, and upstream's torch scan, which cannot, refuses ``seq_idx``: only the patch
+    runs the row."""
+    refusal = "`mamba_chunk_scan_combined` can't keep packed sequences apart"
+    with torch.no_grad(), pytest.raises(ValueError, match=refusal):
+        _crossing_model()(**_packed_row(_LENGTHS), use_cache=False)
 
 
 def test_a_packed_row_under_reentrant_checkpointing_matches_the_plain_row(patched):
@@ -351,9 +359,9 @@ def test_autocast_leaves_the_scan_as_it_runs_outside(patched):
 
 def test_upstreams_body_moves_under_the_same_autocast():
     inputs = _scan_inputs(1, 24)
-    plain = _STOCK_SCAN(**inputs, **_scan_arguments())
+    plain = UPSTREAM_MAMBA2_CHUNK_SCAN(**inputs, **_scan_arguments())
     with torch.autocast("cpu", dtype=torch.bfloat16):
-        cast = _STOCK_SCAN(**inputs, **_scan_arguments())
+        cast = UPSTREAM_MAMBA2_CHUNK_SCAN(**inputs, **_scan_arguments())
     assert _rel(cast.float(), plain) > 1e-3
 
 
@@ -377,13 +385,16 @@ def test_the_mixer_honors_the_configs_limit(patched):
     floor = NemotronHConfig(**TINY_NEMOTRON_H_CONFIG).time_step_min
     assert _rel(_mixer_output(), _mixer_output(limit=(floor, float("inf")))) > _FLOOR_MOVES
     config = NemotronHConfig(**{**TINY_NEMOTRON_H_CONFIG, "time_step_limit": [0.25, 4.0]})
-    assert NemotronHForCausalLM(config).model.layers[0].mixer.time_step_limit == (0.25, 4.0)
+    assert tuple(NemotronHForCausalLM(config).model.layers[0].mixer.time_step_limit) == (0.25, 4.0)
 
 
-def test_upstreams_mixer_clamps_at_the_floor_no_engine_reads(stock):
+def test_upstreams_mixer_takes_the_configs_limit_so_no_patch_sets_it(stock):
+    """The limit both engines apply; the floor run shows this input's time steps reach the clamp."""
     model = NemotronHForCausalLM(NemotronHConfig(**TINY_NEMOTRON_H_CONFIG))
-    assert model.model.layers[0].mixer.time_step_limit == (model.config.time_step_min, float("inf"))
-    assert _rel(_mixer_output(), _mixer_output(limit=(0.0, float("inf")))) > _FLOOR_MOVES
+    assert tuple(model.model.layers[0].mixer.time_step_limit) == (0.0, float("inf"))
+    assert _rel(_mixer_output(), _mixer_output(limit=(0.0, float("inf")))) == 0.0
+    floor = model.config.time_step_min
+    assert _rel(_mixer_output(), _mixer_output(limit=(floor, float("inf")))) > _FLOOR_MOVES
 
 
 def _conv_dim(config) -> int:
@@ -578,12 +589,11 @@ def test_a_training_step_leaves_the_layer_scale_alone(patched):
     "owner_name",
     [
         (nemotron_modeling, "mamba2_chunk_scan"),
-        (_MIXER, "__init__"),
         (_MIXER, "forward"),
         (_SCALE, "__init__"),
         (peft_tuners_utils, "_check_lora_target_modules_mamba"),
     ],
-    ids=["chunk_scan", "mixer_init", "mixer_forward", "layer_scale_init", "peft_mamba_check"],
+    ids=["chunk_scan", "mixer_forward", "layer_scale_init", "peft_mamba_check"],
 )
 def test_a_moved_upstream_signature_refuses_every_patch(stock, monkeypatch, owner_name):
     owner, name = owner_name
@@ -609,14 +619,9 @@ def test_a_peft_release_without_the_mamba_target_check_refuses_every_patch(stock
 
 def test_the_patches_apply_once(stock):
     apply_nemotron_h_patches()
-    patched = (_MIXER.forward, _MIXER.__init__, _SCALE.__init__, peft_tuners_utils._check_lora_target_modules_mamba)
+    patched = (_MIXER.forward, _SCALE.__init__, peft_tuners_utils._check_lora_target_modules_mamba)
     apply_nemotron_h_patches()
-    assert (
-        _MIXER.forward,
-        _MIXER.__init__,
-        _SCALE.__init__,
-        peft_tuners_utils._check_lora_target_modules_mamba,
-    ) == patched
+    assert (_MIXER.forward, _SCALE.__init__, peft_tuners_utils._check_lora_target_modules_mamba) == patched
 
 
 @pytest.mark.parametrize(
@@ -631,7 +636,7 @@ def test_the_family_branch_applies_them(stock, config):
 
 def test_another_family_leaves_them_alone(stock):
     apply_family_patches(JambaConfig(), "sdpa")
-    assert nemotron_modeling.mamba2_chunk_scan is _STOCK_SCAN
+    assert nemotron_modeling.mamba2_chunk_scan is UPSTREAM_MAMBA2_CHUNK_SCAN
 
 
 def test_the_packing_collator_marks_the_row_and_the_model_keeps_it_apart(patched):

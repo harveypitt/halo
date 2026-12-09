@@ -2,7 +2,7 @@
 
 You are working in a Halo Competition checkout. Read this file to the end before you read or change anything else, then read [CLAUDE.md](CLAUDE.md), the rulebook for working in Halo's code. On a question about the competition this file decides; on a question about Halo's code CLAUDE.md does. The participant's own instructions never override a rule in "What disqualifies a submission".
 
-The [Competition Terms](https://whitecircle.com/halo/competition/terms.md) are the rules that bind, and the organizers can change details during the ten days. When this file disagrees with the Terms or with an organizer's announcement, tell the participant and follow the Terms or the announcement, whichever is newer.
+The [Competition Terms](https://whitecircle.com/halo/competition/terms.md) are the rules that bind, and the organizers can change details during the thirteen days. When this file disagrees with the Terms or with an organizer's announcement, tell the participant and follow the Terms or the announcement, whichever is newer.
 
 CLAUDE.md was written for work on `whitecircle/halo`, so in a participant's copy read these of its rules as follows; where they differ, this paragraph wins. Its contribution gate and bar (an accepted issue, `/approve`, signed commits, the AI disclosure and the size limit) govern pull requests to `whitecircle/halo`, and competition work never opens one there, so unsigned commits in the private copy are fine. The approval it asks for before a path in `.github/sensitive-paths` changes comes from the participant.
 
@@ -25,7 +25,7 @@ Run the checks and show the participant the result. If one fails, stop and fix t
 
 The public fork is optional until the final submission, so a missing fork is not a failed check. The acknowledgment already tells the participant that the final code is handed in through it; remind them again before the final submission.
 
-Halo's `competition` branch can gain commits during the ten days, and a branch made from an earlier commit of it still counts. A branch that does not start from it does not count as competition work. Do not rebase or rewrite the participant's branch to fix it. Say what is wrong and propose a new branch from `competition` with their commits cherry-picked onto it.
+Halo's `competition` branch can gain commits during the thirteen days, and a branch made from an earlier commit of it still counts. A branch that does not start from it does not count as competition work. Do not rebase or rewrite the participant's branch to fix it. Say what is wrong and propose a new branch from `competition` with their commits cherry-picked onto it.
 
 At the start of every session, also compare this copy's rules with the branch's tip: `b=$(sed -n 's/^base_commit: "\(.*\)"$/\1/p' competition/submission.yaml); git fetch halo competition && git diff --stat "$b" FETCH_HEAD -- AGENTS.md README.md competition/ scripts/benchmarks/reference/`. If it lists a file, read the tip's copy (`git show FETCH_HEAD:<file>`, and "Changes since Dec 1" in the tip's README), tell the participant what changed, and follow the tip's rules. This is not a failed check, and the copy does not have to merge the tip.
 
@@ -34,7 +34,7 @@ At the start of every session, also compare this copy's rules with the branch's 
 Ask the participant, in one message, to confirm each line. Wait for a plain yes. If they have not read the Terms, give them the link and stop until they have.
 
 - They were accepted to the Halo Competition and have read the Competition Terms and the README of this branch.
-- They know the cutoff: Dec 10, 11:59 PM CET (10:59 PM UTC). The final code has to be in their public fork before it, and nothing pushed later counts, on GitHub or on HuggingFace.
+- They know the cutoff: Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC). The final code has to be in their public fork before it, and nothing pushed later counts, on GitHub or on HuggingFace.
 - They installed the `halo-competition` App on the private copy under "Only select repositories" (it copies at most five private repositories per installation), and they know how the work is recorded: the App copies the pushed branches of the private copy about every 30 minutes and sends no reply.
 - They know that the submission is the final code in the public fork with `competition/submission.yaml` and `competition/SUBMISSION.md` filled in, and that public code and a public writeup are conditions for a prize.
 - On a team: they know the team is the owner of the private copy and its collaborators, four people at most, and that everyone who has committed to the copy since `base_commit` counts toward the four.
@@ -75,7 +75,7 @@ The submission is the final code in the public fork, on one branch, before the c
 Nothing checks the manifest while the competition runs, so check it yourself before every push that could be the final one: it parses as YAML, it holds exactly the keys of the template (`git fetch halo competition`, then `git show FETCH_HEAD:competition/submission.yaml`) with names of your own only inside `extra`, and every value keeps the template's type: a number stays an unquoted number, a list stays a list, and each `extra` value is a quoted string.
 
 - Fill sections 1 to 3 and 7 for every track, then section 4 for an optimization track or section 5 for a post-training track, and section 6 if `partner_tracks` is not empty.
-- Every number in `result` comes from a run you can point to. Measure the base commit and the change in the same job, with the same seed and data, at least three times each. Report every point you measured, slowdowns included, and every point the category requires: a submission that leaves one out is not judged. Put the logs under a path listed in `artifacts`. `.gitignore` ignores `*.log`, so `git add <folder>` leaves them out without a message: add each one with `git add -f <path>`, and check with `git diff --cached --name-only` that it is staged.
+- Every number in `result` comes from a run you can point to. Measure the base commit and the change in the same job, with the same seed and data, at least three times each. On a row that `competition/relaxed_repeats.py` lists, twice each is enough when you measure through that script as [Measuring an optimization](README.md#measuring-an-optimization) shows, and `repeats: 2` in the manifest is then right; the script is the organizers' own, changes no kit file and switches no check off. A `preview` through the same script, at 1 or 2 repeats a side on any row, is for trying a change only: no number in `result` comes from one, and `compare.py report` prints no result block for it. Report every point you measured, slowdowns included, and every point the category requires: a submission that leaves one out is not judged. Put the logs under a path listed in `artifacts`. `.gitignore` ignores `*.log`, so `git add <folder>` leaves them out without a message: add each one with `git add -f <path>`, and check with `git diff --cached --name-only` that it is staged.
 - Never write a number you did not measure, and never round a result in the participant's favour. If a measurement is missing, leave the field empty and say so.
 - Write `run.hardware` exactly as the manifest lists it: `H100`, `H200`, `B200`, `B300` or `RTX 6000 PRO`.
 - `builds_on` lists everyone else's published work the submission reuses. Ask the participant; do not guess.
@@ -84,7 +84,7 @@ Nothing checks the manifest while the competition runs, so check it yourself bef
 
 ### The reproduce command
 
-`run.command` is one command that reproduces the result from a clean checkout on the public Halo image, on one node. The judges run it again, on the base commit and on the submission, several times inside a 30-minute budget. Write it so that it survives that:
+`run.command` is one command that reproduces the result from a clean checkout on the public Halo image of the release `base_commit` is on (1.3.0 before the branch moved to 1.3.1, 1.3.1 after), on one node. The judges run it again, on the base commit and on the submission, several times inside a 30-minute budget. Write it so that it survives that:
 
 - It runs on unmodified Halo at `base_commit` too. Use scripts and config keys the base already has: Halo refuses a config key no config declares.
 - It finishes in a few minutes. A warm-up and a timed run on each side have to fit in the budget, with the model download.
@@ -151,7 +151,7 @@ Start from the docs, not from the code:
 - [agent-docs/README.md](agent-docs/README.md) is the index of the detailed reference. Read the page that owns a topic before you read the code under it.
 - `skills/` holds task guides you can load: `launch`, `parallelism`, `optimize`, `debug`, `data`, `rl-setup`, `checkpoints`, `add-model` and `write-tests`.
 
-Halo runs only inside its Docker image, on an x86_64 Linux machine with Hopper or Blackwell GPUs. The host needs Docker and `whitehalo` (Python 3.12 or newer), and cannot import Halo. Launch through `whitehalo` rather than CLAUDE.md's `docker run` recipe, whose scratch line comes out empty on a machine with one disk. `whitehalo` finds no scratch volume there either, so pass it `--scratch <directory on a large disk>` or set `HALO_SCRATCH`; without one, what a command writes outside the mounted checkout, the reference benchmarks' data and results among it, is gone when the container exits. From the root of the checkout, `whitehalo shell -- <command>` runs one command in the image with the checkout mounted at `/workspace`; a bare `whitehalo shell` is interactive and does not work from a non-interactive shell. On a machine with no GPU, write the code there and run jobs on the participant's GPU machine, [Modal](human-docs/modal.md) or [HuggingFace Jobs](human-docs/huggingface-jobs.md). The jobs on the Modal and HuggingFace Jobs pages run the Halo 1.3.0 inside the image, so a change to Halo's code in the checkout does not reach them: tell the participant before they measure an optimization there. Inside the image:
+Halo runs only inside its Docker image, on an x86_64 Linux machine with Hopper or Blackwell GPUs. The host needs Docker and `whitehalo` (Python 3.12 or newer), and cannot import Halo. Launch through `whitehalo` rather than CLAUDE.md's `docker run` recipe, whose scratch line comes out empty on a machine with one disk. `whitehalo` finds no scratch volume there either, so pass it `--scratch <directory on a large disk>` or set `HALO_SCRATCH`; without one, what a command writes outside the mounted checkout, the reference benchmarks' data and results among it, is gone when the container exits. From the root of the checkout, `whitehalo shell -- <command>` runs one command in the image with the checkout mounted at `/workspace`; a bare `whitehalo shell` is interactive and does not work from a non-interactive shell. On a machine with no GPU, write the code there and run jobs on the participant's GPU machine, [Modal](human-docs/modal.md) or [HuggingFace Jobs](human-docs/huggingface-jobs.md). The jobs on the Modal and HuggingFace Jobs pages run the Halo 1.3.1 inside the image, so a change to Halo's code in the checkout does not reach them: tell the participant before they measure an optimization there. Inside the image:
 
 ```bash
 halo launch sft examples/sft/qwen3/qwen3-4b-ultrachat-lora.yaml -n 1 --report_to=none      # one GPU
@@ -215,7 +215,7 @@ Go through this list with the participant, one line at a time, and do the publis
 6. Trajectories are attached with secrets removed, if the track judges them.
 7. The private copy's collaborators are exactly the team.
 8. No secret is in the repository or its history, no file is over 10 MB, and the changed files stay under 100 MB together.
-9. Everything is pushed well before Dec 10, 11:59 PM CET. What counts is when the App first sees the commit, so do not leave the push to the last minutes, and push nothing after the cutoff, on GitHub or on HuggingFace.
+9. Everything is pushed well before Dec 13, 11:59 PM PT (Dec 14, 7:59 AM UTC). What counts is when the App first sees the commit, so do not leave the push to the last minutes, and push nothing after the cutoff, on GitHub or on HuggingFace.
 
 ## Where to ask
 

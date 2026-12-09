@@ -21,6 +21,7 @@ from halo.config_validation import differs_from_default
 from halo.configs.parallelism_arguments import (
     parallelism_config_from_args,
     reject_frozen_experts_without_peft_adapters,
+    reject_peft_adapters_under_init_from_scratch,
 )
 from halo.configs.parser import HaloArgumentParser, expand_strftime_directives
 from halo.data.pipeline.coordinated_map import datasets_cache_dir
@@ -136,10 +137,10 @@ def init_training_script(
     supports_init_from_scratch: bool = False,
     row_sources: tuple = (),
 ) -> ScriptContext:
-    """The pre-model phase, in the order every script depends on: device bind, ``ParallelismConfig``, run setup and
-    resume resolution. ``trainer_cls`` supplies the CP/PP/low-precision gates, so a refused mode fails before any load.
-    ``split_expert_lora`` peels MoE expert targets out of ``lora_target_modules`` into native EP grouped LoRA.
-    ``row_sources`` are the objects beside ``training_config`` that bound a forward row (``max_prompt_length``,
+    """COLLECTIVE: the pre-model phase, in the order every script depends on: device bind, ``ParallelismConfig``, run
+    setup and resume resolution. ``trainer_cls`` supplies the CP/PP/low-precision gates, so a refused mode fails before
+    any load. ``split_expert_lora`` peels MoE expert targets out of ``lora_target_modules`` into native EP grouped
+    LoRA. ``row_sources`` are the objects beside ``training_config`` that bound a forward row (``max_prompt_length``,
     ``max_train_row_tokens``)."""
     local_rank = get_local_rank()
     if torch.cuda.is_available():  # CUDA-less interpreters (config-parse checks, CPU boxes) stay usable
@@ -151,6 +152,8 @@ def init_training_script(
     agree_rank_uniform_env()
 
     reject_frozen_experts_without_peft_adapters(dist_args, model_config)
+    if supports_init_from_scratch:  # elsewhere parallelism_config_from_args refuses init_from_scratch itself
+        reject_peft_adapters_under_init_from_scratch(dist_args, model_config)
     # Peeled first: __post_init__ validates expert_lora (PP rejects it) and ep_config caches its EPConfig, so a later
     # assignment would not reach the layers.
     parallelism_config = parallelism_config_from_args(
