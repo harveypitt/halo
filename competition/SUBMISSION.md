@@ -1,45 +1,45 @@
 # Submission
 
-<!-- One page at most. This file says in words what submission.yaml says in fields, so keep the two in step:
-update this file in the same commit as the manifest, and state no number here that the manifest does not hold. -->
-
 ## Track
 
-- Track: ft-nemotron
-- Model: `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16`
-- Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
-- Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
-- Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
-- Team lead: <!-- @github-handle -->
-- Branch of the public fork that holds the final code: <!-- for example work -->
+- Track: `ft-nemotron`
+- Model: `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` (grafted with `nvidia/C-RADIOv4-H`)
+- Best-use tracks: `modal`
+- Team lead: `@harveypitt`
+- Branch of the public fork that holds the final code: `ft-nemotron`
 
 ## What changed and why
 
-<!-- Three to six sentences: what you changed, where in Halo, and why it is better. -->
+We built **Relabel by Alive Intelligence (`relabel.dev`)** in `relabel-harness/` and turned text-only `NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` into a CCTV auto-labelling VLM using a 4-stage `whitehalo==1.3.1` post-training pipeline: (1) grafting `C-RADIOv4-H` via projector alignment, (2) unfrozen vision-tower + LLM LoRA SFT on MEVA CCTV crops and VisDrone overhead scenes, (3) exhaustive camera-disjoint `VAL_80` + VisDrone SFT to fix MEVA's missing-stationary-object label bias, and (4) `whitehalo==1.3.1` multimodal Offline GRPO with verifiable `keep`/`remove` + IoU rewards on `K=4` on-policy rollouts. At inference, `relabel-harness/relabel/` applies RT-DETR `conf>=0.45` filtering, VLM crop-zoom JSON review, and deterministic class-wise `NMS@0.70`.
 
 ## Result
 
-<!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
-count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+Evaluated on untouched held-out **`TEST_116`** (`116` frames, `6` unseen cameras `G301/G326/G330/G331/G424/G506`, `1,427` objects, greedy decoding `temperature=0.0`, identical `conf>=0.45 + NMS@0.70` Relabel harness, Modal `H200`):
+
+- **Headline (`Nemotron 3.5` Stage 1 vision → Stage 4 Offline GRPO):** `63.4%` → **`69.5%` F1** (`+6.1` pts at `conf=0.45`; `52.8%` → **`67.8%` F1** / `+15.0` pts at `conf=0.30`), false positives cut from `8.22` → **`3.76` FP/frame** (`-54%`), **`0` empty-frame FPs** (`69.5%` precision, `69.6%` recall, `60.0%` mAP50, `39.9%` Person AP50).
+- **Stage progression at `conf=0.45 + NMS@0.70`:** Stage 1 vision `63.4%` → Stage 3b HL SFT `69.0%` → **Stage 4 Offline GRPO `69.5%` F1**.
+- **Cross-family reference (same harness):** Beats fine-tuned `Qwen3-VL-4B` Stage 3b HL (`67.9%` F1, `4.18` FP/fr) and comes within `3.0` pts of native 35B `Qwen3.6-35B-A3B` Stage 3b HL (`72.5%` F1).
 
 ## How to reproduce
 
 ```bash
-# the one command from run.command in submission.yaml
+make -C relabel-harness test
+make -C relabel-harness eval-7rows
+make -C relabel-harness chart
 ```
 
-<!-- GPUs it needs, the GPU type you measured on, and how many minutes it takes. -->
+Stage 4 Offline GRPO runs on `4x H200` via Modal (`make -C relabel-harness train-nemotron-s4-grpo`, ~12 min); unit tests run locally on CPU in `<1s` with zero extra installs.
 
 ## What it builds on
 
-<!-- Anyone else's published work you reused, with links, or "nothing". The same entries as builds_on. -->
+- White Circle Halo `1.3.1` (`https://github.com/whitecircle/halo`)
+- `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` and `nvidia/C-RADIOv4-H`
+- MEVA public CCTV dataset (`https://mevadata.org`) and VisDrone-DET
 
 ## Limits
 
-<!-- Where it does not help, what it costs, what you did not test. -->
+Because the grafted vision tower's `fix_box` coordinates are slightly noisier than RT-DETR's native boxes on unseen cameras, `remove-only + NMS@0.70` is used at inference. Vehicle AP50 traded off slightly under GRPO (`84.3% → 80.0%`) for higher precision and `-21%` fewer FPs. HuggingFace checkpoint/dataset URLs, public writeup URL, and X post are pending final upload before setting `final_review: true`.
 
 ## Acknowledgment
-
-<!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
 
 - Rules read and accepted by: @harveypitt, 2026-12-02
