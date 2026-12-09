@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="440" viewBox="0 0 1120 440">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<style>text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: #0f172a; }.title { font-size: 18px; font-weight: 700; }.sub { font-size: 13px; fill: #475569; }.hdr { font-size: 13px; font-weight: 700; fill: #1e293b; }.lbl { font-size: 12.5px; text-anchor: end; }.val { font-size: 12px; font-weight: 700; }.tick { font-size: 11px; fill: #64748b; text-anchor: middle; }</style>
+<text x="32" y="34" class="title">Relabel by Alive Intelligence (relabel.dev) — Held-out TEST_116</text>
+<text x="32" y="54" class="sub">116 frames | 6 unseen cameras | 1,427 objects | Identical harness: RT-DETR conf &gt;= 0.45 + VLM review + class-wise NMS@0.70</text>
+<text x="290" y="80" class="hdr">F1 Score (%) — Higher is better</text>
+<text x="735" y="80" class="hdr">False Positives / Frame — Lower is better</text>
+<line x1="344.5" y1="86" x2="344.5" y2="392" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+<text x="344.5" y="412" class="tick">50%</text>
+<line x1="399.1" y1="86" x2="399.1" y2="392" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+<text x="399.1" y="412" class="tick">55%</text>
+<line x1="453.6" y1="86" x2="453.6" y2="392" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+<text x="453.6" y="412" class="tick">60%</text>
+<line x1="508.2" y1="86" x2="508.2" y2="392" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+<text x="508.2" y="412" class="tick">65%</text>
+<line x1="562.7" y1="86" x2="562.7" y2="392" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+<text x="562.7" y="412" class="tick">70%</text>
+<line x1="617.3" y1="86" x2="617.3" y2="392" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+<text x="617.3" y="412" class="tick">75%</text>
+<line x1="735.0" y1="86" x2="735.0" y2="392" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+<text x="735.0" y="412" class="tick">0</text>
+<line x1="799.0" y1="86" x2="799.0" y2="392" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+<text x="799.0" y="412" class="tick">2</text>
+<line x1="863.0" y1="86" x2="863.0" y2="392" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+<text x="863.0" y="412" class="tick">4</text>
+<line x1="927.0" y1="86" x2="927.0" y2="392" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+<text x="927.0" y="412" class="tick">6</text>
+<line x1="991.0" y1="86" x2="991.0" y2="392" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+<text x="991.0" y="412" class="tick">8</text>
+<line x1="1055.0" y1="86" x2="1055.0" y2="392" stroke="#e2e8f0" stroke-dasharray="3,3"/>
+<text x="1055.0" y="412" class="tick">10</text>
+<text x="275" y="109" class="lbl">1. Raw RT-DETR (no VLM)</text>
+<rect x="290" y="92" width="200.5" height="26" rx="4" fill="#64748b"/>
+<text x="497.5" y="109" class="val">63.4%</text>
+<rect x="735" y="92" width="263.0" height="26" rx="4" fill="#64748b"/>
+<text x="1005.0" y="109" class="val">8.22/fr</text>
+<text x="275" y="153" class="lbl">2. Base Qwen3-VL-4B</text>
+<rect x="290" y="136" width="108.2" height="26" rx="4" fill="#94a3b8"/>
+<text x="405.2" y="153" class="val">54.9%</text>
+<rect x="735" y="136" width="190.1" height="26" rx="4" fill="#94a3b8"/>
+<text x="932.1" y="153" class="val">5.94/fr</text>
+<text x="275" y="197" class="lbl">3. Best Qwen3-VL-4B (S3b HL)</text>
+<rect x="290" y="180" width="249.9" height="26" rx="4" fill="#3b82f6"/>
+<text x="546.9" y="197" class="val">67.9%</text>
+<rect x="735" y="180" width="133.8" height="26" rx="4" fill="#3b82f6"/>
+<text x="875.8" y="197" class="val">4.18/fr</text>
+<text x="275" y="241" class="lbl">4. Base Qwen3.6-35B-A3B</text>
+<rect x="290" y="224" width="256.9" height="26" rx="4" fill="#94a3b8"/>
+<text x="553.9" y="241" class="val">68.5%</text>
+<rect x="735" y="224" width="183.4" height="26" rx="4" fill="#94a3b8"/>
+<text x="925.4" y="241" class="val">5.73/fr</text>
+<text x="275" y="285" class="lbl">5. Best Qwen3.6-35B-A3B (S3b HL)</text>
+<rect x="290" y="268" width="299.7" height="26" rx="4" fill="#2563eb"/>
+<text x="596.7" y="285" class="val">72.5%</text>
+<rect x="735" y="268" width="109.1" height="26" rx="4" fill="#2563eb"/>
+<text x="851.1" y="285" class="val">3.41/fr</text>
+<text x="275" y="329" class="lbl">6. Base Nemotron 3.5 (Stage 1 vision)</text>
+<rect x="290" y="312" width="200.5" height="26" rx="4" fill="#94a3b8"/>
+<text x="497.5" y="329" class="val">63.4%</text>
+<rect x="735" y="312" width="263.0" height="26" rx="4" fill="#94a3b8"/>
+<text x="1005.0" y="329" class="val">8.22/fr</text>
+<text x="275" y="373" class="lbl">7. Best Nemotron 3.5 (Stage 4 GRPO)</text>
+<rect x="290" y="356" width="267.7" height="26" rx="4" fill="#16a34a"/>
+<text x="564.7" y="373" class="val">69.5%</text>
+<rect x="735" y="356" width="120.3" height="26" rx="4" fill="#16a34a"/>
+<text x="862.3" y="373" class="val">3.76/fr</text>
+</svg>
