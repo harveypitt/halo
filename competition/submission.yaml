@@ -78,8 +78,9 @@ artifacts:
 agents:
   - {name: "Devin", model: "Devin (Cognition AI)"}
 notes: >-
-  Private working branch ft-hf. HuggingFace checkpoint/dataset URLs, public writeup URL, and X post
-  will be added before final_review is set to true.
+  Private working branch ft-hf. HuggingFace checkpoints and dataset are uploaded and public;
+  public writeup URL (source in competition/WRITEUP.md) and X post will be added before
+  final_review is set to true.
 limitations: >-
   Offline GRPO Stage 4 overfit VAL_80 slightly on both native Qwen VLMs (Qwen3.6 72.5% -> 68.6%
   TEST_116 F1; Qwen3-VL-4B 67.9% -> 67.6%), so Stage 3b HL SFT is selected as the ft-hf winner
