@@ -925,6 +925,7 @@ def score_all_196() -> dict:
     for tag, label in [
         ("nemotron-stage2b", "Nemotron Stage 2b"),
         ("nemotron-stage3-smpo", "Nemotron Stage 3 SMPO"),
+        ("nemotron-stage3-hl", "Nemotron Stage 3b HL"),
     ]:
         tdir = HL_ROOT / "preds_19_v2" / tag
         if (tdir / "review.jsonl").exists():
@@ -986,14 +987,20 @@ def main(
     stage2b_ckpt: str = "nemotron-stage2b-v1-ckpt/checkpoint-501",
     stage3_only: bool = False,
     stage3_ckpt: str = "nemotron-stage3-smpo-v1-ckpt/checkpoint-263",
+    stage3_hl_only: bool = False,
+    stage3_hl_ckpt: str = "nemotron-stage3-hl-v1-ckpt/checkpoint-196",
 ):
     repo = Path("/home/ubuntu/repos/halo-private")
     coco = json.loads(Path("/tmp/hand_labelled/annotations/instances_default.json").read_text())
     all_clips = sorted({re.match(r"^(.*)-kf(\d+)\.jpg$", im["file_name"]).group(1) for im in coco["images"]})
 
-    if stage2b_only or stage3_only:
-        tag = "nemotron-stage3-smpo" if stage3_only else "nemotron-stage2b"
-        ckpt = stage3_ckpt if stage3_only else stage2b_ckpt
+    if stage2b_only or stage3_only or stage3_hl_only:
+        if stage3_hl_only:
+            tag, ckpt = "nemotron-stage3-hl", stage3_hl_ckpt
+        elif stage3_only:
+            tag, ckpt = "nemotron-stage3-smpo", stage3_ckpt
+        else:
+            tag, ckpt = "nemotron-stage2b", stage2b_ckpt
         print(f"Evaluating {tag} ({ckpt}) on all {len(all_clips)} hand-labelled clips...")
         res = eval_nemotron_19.remote(all_clips, tag, ckpt, force=force)
         print(f"{tag} eval finished:", json.dumps(res, indent=2))
