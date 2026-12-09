@@ -33,7 +33,10 @@ STAGE2B_DS = ROOT / "nemotron-stage2b-v1"
 STAGE2B_CKPT = ROOT / "nemotron-stage2b-v1-ckpt" / "checkpoint-501"
 STAGE3_HL_DS = ROOT / "nemotron-stage3-hl-v1"
 STAGE3_HL_CKPT = ROOT / "nemotron-stage3-hl-v1-ckpt"
+STAGE3_HL_BAL_DS = ROOT / "nemotron-stage3-hl-bal-v1"
+STAGE3_HL_BAL_CKPT = ROOT / "nemotron-stage3-hl-bal-v1-ckpt"
 CONFIG_PATH = Path("/root/nemotron_stage3_hl.yaml")
+BAL_CONFIG_PATH = Path("/root/nemotron_stage3_hl_bal.yaml")
 HALO_IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
 
 VAL_CAMERAS = frozenset({"G340", "G421", "G479", "G638"})
@@ -67,6 +70,10 @@ train_image = (
     .add_local_file(
         str(Path(__file__).with_name("nemotron_stage3_hl.yaml")),
         remote_path=str(CONFIG_PATH),
+    )
+    .add_local_file(
+        str(Path(__file__).with_name("nemotron_stage3_hl_bal.yaml")),
+        remote_path=str(BAL_CONFIG_PATH),
     )
 )
 
@@ -238,15 +245,17 @@ def build_stage3_hl_dataset(
     n_visdrone_fix: int = 300,
     n_visdrone_zoom_add: int = 200,
     n_visdrone_zoom_empty: int = 200,
+    out_ds_path: str = str(STAGE3_HL_DS),
     seed: int = 27,
     force: bool = False,
 ) -> dict[str, Any]:
     from datasets import Dataset, DatasetDict, load_from_disk
     from PIL import Image
 
-    if not force and (STAGE3_HL_DS / "dataset_dict.json").exists():
-        ds = load_from_disk(str(STAGE3_HL_DS))
-        print(f"Stage 3 HL dataset already exists: train={len(ds['train'])} val={len(ds['validation'])}")
+    out_dir = Path(out_ds_path)
+    if not force and (out_dir / "dataset_dict.json").exists():
+        ds = load_from_disk(str(out_dir))
+        print(f"Stage 3 HL dataset already exists at {out_dir}: train={len(ds['train'])} val={len(ds['validation'])}")
         return {"cached": True, "train": len(ds["train"]), "val": len(ds["validation"])}
 
     rng = random.Random(seed)
@@ -403,13 +412,14 @@ def build_stage3_hl_dataset(
             "validation": _to_ds(val_rows),
         }
     )
-    if STAGE3_HL_DS.exists():
+    if out_dir.exists():
         import shutil
-        shutil.rmtree(STAGE3_HL_DS)
-    ds_dict.save_to_disk(str(STAGE3_HL_DS))
+        shutil.rmtree(out_dir)
+    ds_dict.save_to_disk(str(out_dir))
     volume.commit()
 
     summary = {
+        "out_dir": str(out_dir),
         "train_rows": len(train_rows),
         "val_rows": len(val_rows),
         "val80_unique": len(val80_unique_rows),
@@ -427,41 +437,58 @@ def build_stage3_hl_dataset(
     volumes={str(ROOT): volume},
     timeout=7200,
 )
-def train_stage3_hl() -> dict[str, Any]:
+def train_stage3_hl(balanced: bool = False) -> dict[str, Any]:
     t0 = time.time()
     os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
     os.environ["TOKENIZERS_PARALLELISM"] = "false"
     os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 
-    assert STAGE2B_CKPT.exists(), f"Missing Stage 2b checkpoint: {STAGE2B_CKPT}"
-    assert (STAGE3_HL_DS / "dataset_dict.json").exists(), f"Missing Stage 3 HL dataset: {STAGE3_HL_DS}"
+    ds_dir = STAGE3_HL_BAL_DS if balanced else STAGE3_HL_DS
+    ckpt_dir = STAGE3_HL_BAL_CKPT if balanced else STAGE3_HL_CKPT
+    cfg_path = BAL_CONFIG_PATH if balanced else CONFIG_PATH
 
-    if STAGE3_HL_CKPT.exists():
+    assert STAGE2B_CKPT.exists(), f"Missing Stage 2b checkpoint: {STAGE2B_CKPT}"
+    assert (ds_dir / "dataset_dict.json").exists(), f"Missing Stage 3 HL dataset: {ds_dir}"
+
+    if ckpt_dir.exists():
         import shutil
-        shutil.rmtree(STAGE3_HL_CKPT)
+        shutil.rmtree(ckpt_dir)
 
     cmd = [
         "torchrun",
         "--nproc_per_node=4",
         "/workspace/scripts/training/sft.py",
-        str(CONFIG_PATH),
+        str(cfg_path),
     ]
     print("Running:", " ".join(cmd), flush=True)
     subprocess.run(cmd, check=True)
     volume.commit()
 
-    ckpts = sorted(str(p) for p in STAGE3_HL_CKPT.glob("checkpoint-*"))
+    ckpts = sorted(str(p) for p in ckpt_dir.glob("checkpoint-*"))
     res = {"wall_seconds": round(time.time() - t0, 1), "checkpoints": ckpts}
     print("Stage 3 HL training complete:", json.dumps(res, indent=2), flush=True)
     return res
 
 
 @app.local_entrypoint()
-def main(force: bool = False, data_only: bool = False, train_only: bool = False):
+def main(force: bool = False, data_only: bool = False, train_only: bool = False, balanced: bool = False):
     coco_bytes = Path("/tmp/hand_labelled/annotations/instances_default.json").read_bytes()
     if not train_only:
-        data_res = build_stage3_hl_dataset.remote(coco_bytes, force=force)
+        if balanced:
+            data_res = build_stage3_hl_dataset.remote(
+                coco_bytes,
+                val80_weight=2,
+                n_visdrone_remove=600,
+                n_visdrone_keep=900,
+                n_visdrone_fix=400,
+                n_visdrone_zoom_add=200,
+                n_visdrone_zoom_empty=200,
+                out_ds_path=str(STAGE3_HL_BAL_DS),
+                force=force,
+            )
+        else:
+            data_res = build_stage3_hl_dataset.remote(coco_bytes, force=force)
         print("Data build result:", json.dumps(data_res, indent=2))
     if not data_only:
-        train_res = train_stage3_hl.remote()
+        train_res = train_stage3_hl.remote(balanced=balanced)
         print("Train result:", json.dumps(train_res, indent=2))

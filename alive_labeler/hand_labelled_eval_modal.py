@@ -690,8 +690,14 @@ def eval_nemotron_19(clips: list[str], model_tag: str, ckpt_subpath: str, force:
     memory=65536,
     timeout=2400,
 )
-def eval_qwen_19(clips: list[str], model_tag: str, lora_subpath: str | None = None, force: bool = False) -> dict:
-    base_model = "Qwen/Qwen3-VL-4B-Instruct"
+def eval_qwen_19(
+    clips: list[str],
+    model_tag: str,
+    lora_subpath: str | None = None,
+    force: bool = False,
+    model_subpath: str | None = None,
+) -> dict:
+    base_model = str(ROOT / model_subpath) if model_subpath else "Qwen/Qwen3-VL-4B-Instruct"
     cmd = [
         "vllm", "serve", base_model,
         "--host", "127.0.0.1", "--port", "8000",
@@ -703,7 +709,7 @@ def eval_qwen_19(clips: list[str], model_tag: str, lora_subpath: str | None = No
         "--limit-mm-per-prompt", '{"image": 4}',
     ]
     serve_name = base_model
-    if lora_subpath:
+    if lora_subpath and not model_subpath:
         lora_path = str(ROOT / lora_subpath)
         cmd += ["--enable-lora", "--lora-modules", f"zoom={lora_path}", "--max-lora-rank", "64"]
         serve_name = "zoom"
@@ -798,14 +804,31 @@ def score_exhaustive(gt_by_key: dict, pred_by_key: dict, keys: list[tuple[str, i
     }
 
 
-def _tracks_to_frame_preds(tracks_by_clip: dict[str, list[dict]]) -> dict[tuple[str, int], list]:
+def _tracks_to_frame_preds(
+    tracks_by_clip: dict[str, list[dict]], nms_iou: float | None = None
+) -> dict[tuple[str, int], list]:
     out = defaultdict(list)
     for cid, tracks in tracks_by_clip.items():
         for t in tracks:
             cls = t["class"]
             for b in t["boxes"]:
                 out[(cid, int(b["frame"]))].append((cls, float(b.get("score", 1.0)), list(b["box"])))
-    return out
+    if nms_iou is None:
+        return out
+    deduped = defaultdict(list)
+    for k, items in out.items():
+        by_cls = defaultdict(list)
+        for cls, sc, box in items:
+            by_cls[cls].append((sc, box))
+        for cls, citems in by_cls.items():
+            citems.sort(key=lambda x: -x[0])
+            kept: list[tuple[float, list[float]]] = []
+            for sc, box in citems:
+                if all(box_iou(box, kb) < nms_iou for _, kb in kept):
+                    kept.append((sc, box))
+            for sc, box in kept:
+                deduped[k].append((cls, sc, box))
+    return deduped
 
 
 @app.function(image=cpu_image, volumes={str(ROOT): volume}, cpu=4, memory=16384, timeout=180)
@@ -926,6 +949,8 @@ def score_all_196() -> dict:
         ("nemotron-stage2b", "Nemotron Stage 2b"),
         ("nemotron-stage3-smpo", "Nemotron Stage 3 SMPO"),
         ("nemotron-stage3-hl", "Nemotron Stage 3b HL"),
+        ("nemotron-stage3-hl-bal", "Nemotron Stage 3c HL-bal"),
+        ("qwen-stage3-hl", "Qwen Stage 3b HL"),
     ]:
         tdir = HL_ROOT / "preds_19_v2" / tag
         if (tdir / "review.jsonl").exists():
@@ -956,17 +981,18 @@ def score_all_196() -> dict:
     ] + extra_arms
 
     report = {}
-    for split_name, split_keys in [
-        ("test_116", test_keys),
-        ("val_80", val_keys),
-        ("all_196", all_keys),
+    for split_name, split_keys, nms_iou in [
+        ("test_116", test_keys, None),
+        ("test_116_nms70", test_keys, 0.70),
+        ("val_80", val_keys, None),
+        ("all_196", all_keys, None),
     ]:
-        print(f"\n=== {split_name.upper()} ({len(split_keys)} frames, GT={sum(len(gt_by_key[k]) for k in split_keys)}) ===")
+        print(f"\n=== {split_name.upper()} ({len(split_keys)} frames, GT={sum(len(gt_by_key[k]) for k in split_keys)}, nms={nms_iou}) ===")
         print(f"{'Configuration':44s} | {'Prec':>6s} | {'Rec':>6s} | {'F1':>6s} | {'mAP50(PV)':>9s} | {'P_AP50':>6s} | {'V_AP50':>6s} | {'TP':>4s} | {'FP':>4s} | {'FP/fr':>5s} | {'EmpFP':>5s}")
         print("-" * 130)
         report[split_name] = {}
         for name, trk in arms:
-            r = score_exhaustive(gt_by_key, _tracks_to_frame_preds(trk), split_keys)
+            r = score_exhaustive(gt_by_key, _tracks_to_frame_preds(trk, nms_iou=nms_iou), split_keys)
             report[split_name][name] = r
             pc = r["per_cls"]
             print(
@@ -989,10 +1015,25 @@ def main(
     stage3_ckpt: str = "nemotron-stage3-smpo-v1-ckpt/checkpoint-263",
     stage3_hl_only: bool = False,
     stage3_hl_ckpt: str = "nemotron-stage3-hl-v1-ckpt/checkpoint-196",
+    eval_stage3c_and_qwen: bool = False,
+    stage3_hl_bal_ckpt: str = "nemotron-stage3-hl-bal-v1-ckpt/checkpoint-165",
+    qwen_stage3_hl_model: str = "qwen-stage3-hl-v1-merged",
 ):
     repo = Path("/home/ubuntu/repos/halo-private")
     coco = json.loads(Path("/tmp/hand_labelled/annotations/instances_default.json").read_text())
     all_clips = sorted({re.match(r"^(.*)-kf(\d+)\.jpg$", im["file_name"]).group(1) for im in coco["images"]})
+
+    if eval_stage3c_and_qwen:
+        print(f"Evaluating nemotron-stage3-hl-bal ({stage3_hl_bal_ckpt}) + qwen-stage3-hl ({qwen_stage3_hl_model}) in parallel on {len(all_clips)} clips...")
+        h_nem = eval_nemotron_19.spawn(all_clips, "nemotron-stage3-hl-bal", stage3_hl_bal_ckpt, force=force)
+        h_qwen = eval_qwen_19.spawn(all_clips, "qwen-stage3-hl", None, force=force, model_subpath=qwen_stage3_hl_model)
+        res_nem, res_qwen = h_nem.get(), h_qwen.get()
+        print("Nemotron Stage 3c finished:", json.dumps(res_nem, indent=2))
+        print("Qwen Stage 3b finished:", json.dumps(res_qwen, indent=2))
+        report = score_all_196.remote()
+        Path("/tmp/hand_labelled_benchmark_report.json").write_text(json.dumps(report, indent=2))
+        print("Saved local report to /tmp/hand_labelled_benchmark_report.json")
+        return
 
     if stage2b_only or stage3_only or stage3_hl_only:
         if stage3_hl_only:

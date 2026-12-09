@@ -1,0 +1,46 @@
+model_name_or_path: /tmp/qwen_zoom_v2_merged
+dataset:
+- /mnt/halo/nemotron-stage3-hl-v1
+conversation_field: conversation
+assistant_message_template: "<|im_start|>assistant\n"
+eos_token: <|im_end|>
+pad_token: <|endoftext|>
+train_on_completions_only: true
+packing: false
+max_length: 8192
+max_pixels: 1048576
+remove_unused_columns: false
+attn_implementation: flash_attention_2
+use_peft: true
+lora_r: 16
+lora_alpha: 32
+lora_target_modules:
+- q_proj
+- k_proj
+- v_proj
+- o_proj
+bf16: true
+seed: 27
+data_seed: 27
+num_train_epochs: 1
+per_device_train_batch_size: 2
+per_device_eval_batch_size: 2
+gradient_accumulation_steps: 4
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 3.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 20
+weight_decay: 0.01
+max_grad_norm: 1.0
+eval_strategy: steps
+eval_steps: 100
+output_dir: /mnt/halo/qwen-stage3-hl-v1-ckpt
+save_strategy: epoch
+save_total_limit: 1
+save_only_model: true
+logging_steps: 10
+logging_first_step: true
+logging_nan_inf_filter: false
+report_to: none
