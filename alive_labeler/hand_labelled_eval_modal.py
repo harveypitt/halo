@@ -716,6 +716,35 @@ def eval_qwen_19(
     return asyncio.run(_run_eval_19_via_vllm(clips, model_tag, cmd, serve_name, is_nemotron=False, concurrency=24, force=force))
 
 
+@app.function(
+    image=vllm_image,
+    gpu="H200",
+    volumes={str(ROOT): volume},
+    secrets=[modal.Secret.from_dict({"HF_HOME": "/mnt/halo/hf"})],
+    cpu=8,
+    memory=65536,
+    timeout=3600,
+)
+def eval_qwen36_35b(
+    clips: list[str],
+    model_tag: str,
+    model_id_or_subpath: str = "Qwen/Qwen3.6-35B-A3B",
+    force: bool = False,
+) -> dict:
+    model_ref = str(ROOT / model_id_or_subpath) if (ROOT / model_id_or_subpath).exists() else model_id_or_subpath
+    cmd = [
+        "vllm", "serve", model_ref,
+        "--host", "127.0.0.1", "--port", "8000",
+        "--trust-remote-code",
+        "--enable-auto-tool-choice",
+        "--tool-call-parser", "qwen3_coder",
+        "--max-model-len", "16384",
+        "--gpu-memory-utilization", "0.90",
+        "--limit-mm-per-prompt", '{"image": 4}',
+    ]
+    return asyncio.run(_run_eval_19_via_vllm(clips, model_tag, cmd, model_ref, is_nemotron=True, concurrency=20, force=force))
+
+
 # ---------------------------------------------------------------------------
 # Step 3: Score all 196 hand-labelled frames (80 val + 116 test)
 # ---------------------------------------------------------------------------
@@ -952,6 +981,10 @@ def score_all_196() -> dict:
         ("nemotron-stage3-hl-bal", "Nemotron Stage 3c HL-bal"),
         ("qwen-stage3-hl", "Qwen Stage 3b HL"),
         ("nemotron-stage4-grpo", "Nemotron Stage 4 GRPO"),
+        ("qwen-stage4-grpo", "Qwen3-VL-4B Stage 4 GRPO"),
+        ("qwen36-35b-base", "Qwen3.6-35B-A3B Base"),
+        ("qwen36-35b-s3b", "Qwen3.6-35B-A3B Stage 3b HL"),
+        ("qwen36-35b-grpo", "Qwen3.6-35B-A3B Stage 4 GRPO"),
     ]:
         tdir = HL_ROOT / "preds_19_v2" / tag
         if (tdir / "review.jsonl").exists():
@@ -1021,10 +1054,32 @@ def main(
     qwen_stage3_hl_model: str = "qwen-stage3-hl-v1-merged",
     stage4_grpo_only: bool = False,
     stage4_grpo_ckpt: str = "nemotron-stage4-grpo-v1-ckpt/checkpoint-87",
+    qwen_stage4_grpo_only: bool = False,
+    qwen_stage4_grpo_model: str = "qwen-stage4-grpo-v1-merged",
+    qwen36_tag: str = "",
+    qwen36_model: str = "Qwen/Qwen3.6-35B-A3B",
 ):
     repo = Path("/home/ubuntu/repos/halo-private")
     coco = json.loads(Path("/tmp/hand_labelled/annotations/instances_default.json").read_text())
     all_clips = sorted({re.match(r"^(.*)-kf(\d+)\.jpg$", im["file_name"]).group(1) for im in coco["images"]})
+
+    if qwen_stage4_grpo_only:
+        print(f"Evaluating qwen-stage4-grpo ({qwen_stage4_grpo_model}) on all {len(all_clips)} clips...")
+        res = eval_qwen_19.remote(all_clips, "qwen-stage4-grpo", None, force=force, model_subpath=qwen_stage4_grpo_model)
+        print("Qwen Stage 4 GRPO eval finished:", json.dumps(res, indent=2))
+        report = score_all_196.remote()
+        Path("/tmp/hand_labelled_benchmark_report.json").write_text(json.dumps(report, indent=2))
+        print("Saved local report to /tmp/hand_labelled_benchmark_report.json")
+        return
+
+    if qwen36_tag:
+        print(f"Evaluating {qwen36_tag} ({qwen36_model}) on all {len(all_clips)} clips...")
+        res = eval_qwen36_35b.remote(all_clips, qwen36_tag, qwen36_model, force=force)
+        print(f"{qwen36_tag} eval finished:", json.dumps(res, indent=2))
+        report = score_all_196.remote()
+        Path("/tmp/hand_labelled_benchmark_report.json").write_text(json.dumps(report, indent=2))
+        print("Saved local report to /tmp/hand_labelled_benchmark_report.json")
+        return
 
     if eval_stage3c_and_qwen:
         print(f"Evaluating nemotron-stage3-hl-bal ({stage3_hl_bal_ckpt}) + qwen-stage3-hl ({qwen_stage3_hl_model}) in parallel on {len(all_clips)} clips...")
