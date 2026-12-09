@@ -24,17 +24,19 @@ Evaluated on untouched held-out **`TEST_116`** (`116` frames, `6` unseen cameras
 
 ```bash
 make -C relabel-harness test
-make -C relabel-harness eval-7rows
+make -C relabel-harness download-data
+make -C relabel-harness evals
 make -C relabel-harness chart
 ```
 
-Stage 4 Offline GRPO runs on `4x H200` via Modal (`make -C relabel-harness train-nemotron-s4-grpo`, ~12 min); unit tests run locally on CPU in `<1s` with zero extra installs.
+Stage 4 Offline GRPO runs on `4x H200` via Modal (`make -C relabel-harness train MODEL=nemotron`, ~12 min); checkpoint & datasets live on Hugging Face (`harveypitt/relabel-nemotron-3.5-lightning-30b-a3b-grpo`, `harveypitt/relabel-cctv-datasets`).
 
 ## What it builds on
 
 - White Circle Halo `1.3.1` (`https://github.com/whitecircle/halo`)
-- `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` and `nvidia/C-RADIOv4-H`
-- MEVA public CCTV dataset (`https://mevadata.org`) and VisDrone-DET
+- `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` and `nvidia/C-RADIOv4-H` (NVIDIA Open Model License)
+- **MEVA** (CC BY 4.0, Kitware / IARPA DIVA) — Corona et al., *"MEVA: A Large-Scale Multiview, Multimodal Video Dataset for Activity Detection,"* IEEE/CVF WACV 2021 (`https://mevadata.org`)
+- **VisDrone-DET** (CC BY-NC-SA 3.0, AISKYEYE Team) — Zhu et al., *"Detection and Tracking Meet Drones Challenge,"* IEEE TPAMI 2021 (`https://github.com/VisDrone/VisDrone-Dataset`)
 
 ## Limits
 

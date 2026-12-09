@@ -15,7 +15,7 @@ description: >-
 base_commit: "f46dfdbb0bd1217101ed308fd449485d0602d01e"
 
 run:
-  command: "make -C relabel-harness eval-7rows"
+  command: "make -C relabel-harness evals"
   config: "alive_labeler/nemotron_stage4_grpo.yaml"
   gpus: 4
   hardware: "H200"
@@ -48,18 +48,18 @@ optimization:
   post: ""
 
 finetune:
-  checkpoint: ""
+  checkpoint: "https://huggingface.co/harveypitt/relabel-nemotron-3.5-lightning-30b-a3b-grpo"
   recipe: "alive_labeler/nemotron_stage4_grpo.yaml"
-  command: "make -C relabel-harness train-nemotron-s4-grpo"
-  dataset: ""
+  command: "make -C relabel-harness train MODEL=nemotron"
+  dataset: "https://huggingface.co/datasets/harveypitt/relabel-cctv-datasets"
   dataset_code: "alive_labeler/nemotron_stage4_grpo_modal.py"
   generated_with:
     - "local: RT-DETR + ByteTrack proposal drafts"
     - "human: Meva-HandLabelled-2 exhaustive VAL_80 annotations (4 cameras)"
-    - "public: VisDrone-DET, MEVA, COCO/DocVQA/TextVQA"
+    - "public: MEVA (CC BY 4.0, Corona et al. WACV 2021) and VisDrone-DET (CC BY-NC-SA 3.0, Zhu et al. TPAMI 2021)"
     - "modal: On-policy vLLM Stage 3b K=4 rollouts graded with verifiable keep/remove + IoU reward"
-  eval_command: "make -C relabel-harness eval-7rows"
-  eval_data: ""
+  eval_command: "make -C relabel-harness evals"
+  eval_data: "https://huggingface.co/datasets/harveypitt/relabel-cctv-datasets"
   post: ""
 
 partner:
@@ -71,8 +71,9 @@ final_review: false
 trajectories: []
 builds_on:
   - "White Circle Halo 1.3.1 (https://github.com/whitecircle/halo)"
-  - "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 and nvidia/C-RADIOv4-H"
-  - "MEVA public CCTV dataset (https://mevadata.org) and VisDrone-DET"
+  - "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 and nvidia/C-RADIOv4-H (NVIDIA Open Model License)"
+  - "MEVA (CC BY 4.0, Corona et al., IEEE/CVF WACV 2021, https://mevadata.org)"
+  - "VisDrone-DET (CC BY-NC-SA 3.0, Zhu et al., IEEE TPAMI 2021, https://github.com/VisDrone/VisDrone-Dataset)"
 writeup: ""
 artifacts:
   - "relabel-harness/assets/relabel_7rows_test116.svg"
