@@ -57,28 +57,28 @@ else
 endif
 
 train-qwen36-sft:
-	cd $(REPO_ROOT) && modal run alive_labeler/qwen36_35b_stage3_hl_modal.py
+	cd $(REPO_ROOT) && modal run alive_labeler/stages/qwen/qwen36_35b_stage3_hl_modal.py
 
 train-qwen36-grpo:
-	cd $(REPO_ROOT) && modal run alive_labeler/qwen36_35b_stage4_grpo_modal.py
+	cd $(REPO_ROOT) && modal run alive_labeler/stages/qwen/qwen36_35b_stage4_grpo_modal.py
 
 train-qwen4b-sft:
-	cd $(REPO_ROOT) && modal run alive_labeler/qwen_stage3_hl_modal.py
+	cd $(REPO_ROOT) && modal run alive_labeler/stages/qwen/qwen_stage3_hl_modal.py
 
 train-qwen4b-grpo:
-	cd $(REPO_ROOT) && modal run alive_labeler/qwen_stage4_grpo_modal.py
+	cd $(REPO_ROOT) && modal run alive_labeler/stages/qwen/qwen_stage4_grpo_modal.py
 
 train-nemotron-s1:
-	cd $(REPO_ROOT) && modal run alive_labeler/nemotron_stage1_modal.py
+	cd $(REPO_ROOT) && modal run alive_labeler/stages/nemotron/nemotron_stage1_modal.py
 
 train-nemotron-s2:
-	cd $(REPO_ROOT) && modal run alive_labeler/nemotron_stage2_modal.py
+	cd $(REPO_ROOT) && modal run alive_labeler/stages/nemotron/nemotron_stage2_modal.py
 
 train-nemotron-s2b:
-	cd $(REPO_ROOT) && modal run alive_labeler/nemotron_stage2b_modal.py
+	cd $(REPO_ROOT) && modal run alive_labeler/stages/nemotron/nemotron_stage2b_modal.py
 
 train-nemotron-s3b:
-	cd $(REPO_ROOT) && modal run alive_labeler/nemotron_stage3_hl_modal.py
+	cd $(REPO_ROOT) && modal run alive_labeler/stages/nemotron/nemotron_stage3_hl_modal.py
 
 train-nemotron-s4-grpo:
-	cd $(REPO_ROOT) && modal run alive_labeler/nemotron_stage4_grpo_modal.py
+	cd $(REPO_ROOT) && modal run alive_labeler/stages/nemotron/nemotron_stage4_grpo_modal.py
