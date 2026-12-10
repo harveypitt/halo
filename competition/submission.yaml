@@ -15,7 +15,7 @@ base_commit: "f46dfdbb0bd1217101ed308fd449485d0602d01e"
 
 run:
   command: "make -C relabel-harness evals"
-  config: "alive_labeler/qwen36_35b_stage3_hl.yaml"
+  config: "alive_labeler/stages/qwen/qwen36_35b_stage3_hl.yaml"
   gpus: 4
   hardware: "H200"
   minutes: 15
@@ -48,10 +48,10 @@ optimization:
 
 finetune:
   checkpoint: "https://huggingface.co/harveypitt/relabel-qwen3.6-35b-a3b-sft"
-  recipe: "alive_labeler/qwen36_35b_stage3_hl.yaml"
+  recipe: "alive_labeler/stages/qwen/qwen36_35b_stage3_hl.yaml"
   command: "make -C relabel-harness train MODEL=qwen36"
   dataset: "https://huggingface.co/datasets/harveypitt/relabel-cctv-datasets"
-  dataset_code: "alive_labeler/nemotron_stage3_hl_modal.py"
+  dataset_code: "alive_labeler/stages/nemotron/nemotron_stage3_hl_modal.py"
   generated_with:
     - "local: RT-DETR + ByteTrack proposal drafts"
     - "human: Meva-HandLabelled-2 exhaustive VAL_80 annotations (4 cameras)"

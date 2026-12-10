@@ -14,9 +14,13 @@ We built Relabel in `relabel-harness/`, an automated CCTV review pipeline that p
 
 On held-out `TEST_116`, `Qwen3.6-35B-A3B` Stage 3b HL SFT reaches 72.5% F1. That is 4.0 points above base `Qwen3.6-35B-A3B` at 68.5% and 9.1 points above raw RT-DETR at 63.4%. It cuts false positives from 5.73 to 3.41 per frame with 0 empty-frame false positives. `TEST_116` holds 116 untouched frames across six unseen MEVA cameras with 1,427 objects, scored with greedy decoding at `temperature=0.0` through the same `conf>=0.45` and class-wise `NMS@0.70` harness on a Modal H200. On the same harness, `Qwen3-VL-4B-Instruct` rises from 54.9% base F1 to 67.9% F1, a 13.0 point gain.
 
-## Why CCTV auto-labelling fails out of the box
+## Why autonomous CCTV auto-labelling matters
 
-Off-the-shelf object detectors produce too many false alarms on fixed security cameras to serve directly as training labels. On `TEST_116`, RT-DETR with ByteTrack at `conf>=0.30` outputs 22.16 false positives per frame at 45.7% F1 and fires 32 false detections on completely empty frames. Raising the threshold to `conf>=0.45` and adding class-wise `NMS@0.70` still leaves 8.22 false positives per frame at 63.4% F1.
+Physical security teams rely on small edge object detectors like RT-DETR to flag people and vehicles across dozens of fixed overhead cameras. Out of the box, generic detectors generate heavy false-alarm volume on site-specific clutter such as swaying trees, shadows, reflections, signs, and duplicate overlapping boxes. That noise causes alert fatigue for operators and makes raw detector output unusable as training labels. Fixing it requires fine-tuning the edge detector on footage from the actual cameras being monitored.
+
+Hand-labelling that footage runs straight into a data-sovereignty problem. Security video from commercial sites, depots, and public venues often cannot leave on-premise or sovereign infrastructure to be sent to third-party cloud VLM APIs or external annotation vendors. An open-weight vision-language model that runs locally and reviews detector proposals autonomously removes both bottlenecks: sensitive video stays inside the customer's boundary, and sites can generate clean, camera-specific training labels without manual frame-by-frame review.
+
+We benchmark this workflow on [MEVA](https://mevadata.org) (Multiview Extended Video with Activities), a public multi-camera security video dataset collected by Kitware for IARPA DIVA covering outdoor parking lots, roads, and building entrances. On `TEST_116`, RT-DETR with ByteTrack at `conf>=0.30` outputs 22.16 false positives per frame at 45.7% F1 and fires 32 false detections on completely empty frames. Raising the threshold to `conf>=0.45` and adding class-wise `NMS@0.70` still leaves 8.22 false positives per frame at 63.4% F1.
 
 Putting a zero-shot vision-language model in front of those proposals ran into two problems:
 
@@ -48,10 +52,10 @@ The Stage 3b HL SFT dataset (`train/stage3b-val80-visdrone` in `harveypitt/relab
 
 Both models trained on 4x H200 on Modal using `whitehalo==1.3.1` (`scripts/training/sft.py`) with `bf16`, `flash_attention_2`, `train_on_completions_only: true`, `max_length: 8192`, `max_pixels: 1048576`, and `report_to: none`:
 
-- `Qwen/Qwen3.6-35B-A3B` (`alive_labeler/qwen36_35b_stage3_hl.yaml`) trained with LoRA at `r=32`, `lora_alpha=64`, and `lora_dropout=0.05` on `q_proj`, `k_proj`, `v_proj`, `o_proj`, `in_proj_qkv`, `in_proj_z`, `in_proj_a`, `in_proj_b`, and `out_proj`. It used `expert_parallel_size=1`, `learning_rate=2e-5`, cosine schedule, 20 warmup steps, 1 epoch, and effective batch size 16, finishing in about 15 minutes on 4x H200.
-- `Qwen/Qwen3-VL-4B-Instruct` (`alive_labeler/qwen_stage3_hl.yaml`) trained on the same 6,255-row dataset with LoRA at `r=16`, `learning_rate=3e-5`, and 1 epoch.
+- `Qwen/Qwen3.6-35B-A3B` (`alive_labeler/stages/qwen/qwen36_35b_stage3_hl.yaml`) trained with LoRA at `r=32`, `lora_alpha=64`, and `lora_dropout=0.05` on `q_proj`, `k_proj`, `v_proj`, `o_proj`, `in_proj_qkv`, `in_proj_z`, `in_proj_a`, `in_proj_b`, and `out_proj`. It used `expert_parallel_size=1`, `learning_rate=2e-5`, cosine schedule, 20 warmup steps, 1 epoch, and effective batch size 16, finishing in about 15 minutes on 4x H200.
+- `Qwen/Qwen3-VL-4B-Instruct` (`alive_labeler/stages/qwen/qwen_stage3_hl.yaml`) trained on the same 6,255-row dataset with LoRA at `r=16`, `learning_rate=3e-5`, and 1 epoch.
 
-We also tested Stage 4 multimodal Offline GRPO using `scripts/training/grpo/offline.py` with DAPO loss, `kl_beta=0.04`, and `K=4` on-policy vLLM rollouts on `VAL_80` graded by verifiable `keep`/`remove` and continuous IoU rewards. On both native Qwen VLMs, Stage 3b SFT had already reached 84.5% F1 on `VAL_80`. Offline GRPO pushed `VAL_80` F1 higher, to 84.8% on 4B and 85.3% on 35B, while held-out `TEST_116` F1 dropped from 72.5% to 68.6% on 35B and from 67.9% to 67.6% on 4B. We ship Stage 3b HL SFT for `ft-hf` and keep Stage 4 GRPO as a negative ablation below.
+We also tested Stage 4 multimodal Offline GRPO using `scripts/training/grpo/offline.py` with DAPO loss, `kl_beta=0.04`, and `K=4` on-policy vLLM rollouts on `VAL_80` graded by verifiable `keep`/`remove` and continuous IoU rewards. On both native Qwen VLMs, Stage 3b SFT had already reached 84.5% F1 on `VAL_80`. Offline GRPO pushed `VAL_80` F1 higher, to 84.8% on 4B and 85.3% on 35B, while held-out `TEST_116` F1 dropped from 72.5% to 68.6% on 35B and from 67.9% to 67.6% on 4B. That divergence happened because `VAL_80` spans only 4 cameras: once the native Qwen VLMs had already saturated those 4 views during SFT, optimizing further on rollouts from the same 4 cameras overfit the policy to their specific angles and backgrounds instead of generalizing to the 6 unseen test cameras. We ship Stage 3b HL SFT for `ft-hf` and keep Stage 4 GRPO as a negative ablation below.
 
 ## Results
 
@@ -66,6 +70,8 @@ Every row below ran through the same `relabel-harness` pipeline at `conf>=0.45` 
 | 5 | **Best `Qwen3.6-35B-A3B` (Stage 3b HL SFT)** | **72.5%** | **72.3%** | **72.6%** | **63.9%** | **46.6%** | **81.2%** | **3.41** | **0** | **70.4%** |
 | 6 | Base Nemotron 3.5 (Stage 1 vision, reference) | 63.4% | 53.7% | 77.4% | 63.2% | 39.3% | 87.2% | 8.22 | 4 | 52.8% |
 | 7 | Best Nemotron 3.5 (Stage 4 GRPO, `ft-nemotron`) | 69.5% | 69.5% | 69.6% | 60.0% | 39.9% | 80.0% | 3.76 | 0 | 67.8% |
+
+For the `ft-nemotron` reference rows (6 and 7), grafting a vision encoder onto text-only Nemotron 3.5 Lightning is not a novel approach; we were inspired by [TNG Technology Consulting's vision-grafting writeup](https://huggingface.co/blog/tngtech/making-nvidia-nemotron-35-lightning-see) and [engram-ae/Nemotron-3.5-Lightning-Omni-30B-A3B-GGUF](https://huggingface.co/engram-ae/Nemotron-3.5-Lightning-Omni-30B-A3B-GGUF).
 
 ### Ablations on `TEST_116`
 
@@ -114,8 +120,8 @@ make -C relabel-harness train MODEL=qwen4b
 - MEVA (Multiview Extended Video with Activities) is licensed under CC BY 4.0 by Kitware / IARPA DIVA. K. Corona, K. Osterdahl, R. Collins, and A. Hoogs, *"MEVA: A Large-Scale Multiview, Multimodal Video Dataset for Activity Detection,"* IEEE/CVF WACV 2021. `https://mevadata.org`
 - VisDrone-DET is licensed under CC BY-NC-SA 3.0 for non-commercial academic and research use by the AISKYEYE Team, Tianjin University. P. Zhu, L. Wen, D. Du, X. Bian, H. Fan, Q. Hu, and H. Ling, *"Detection and Tracking Meet Drones Challenge,"* IEEE TPAMI 2021. `https://github.com/VisDrone/VisDrone-Dataset`
 
-## Limitations
+## Limitations and what next
 
-- `VAL_80` contains 80 frames across 4 cameras, which was small enough for Offline GRPO to overfit on both native Qwen VLMs, lowering 35B `TEST_116` F1 from 72.5% to 68.6%. Expanding camera diversity in the exhaustive hand-labelled set is the next step for RL post-training.
-- All `TEST_116` scores come from one greedy run at `temperature=0.0` (`repeats=1`) rather than multi-seed averages.
-- VisDrone-DET carries a non-commercial research license under CC BY-NC-SA 3.0, so any commercial deployment needs to replace the VisDrone overhead replay subset with commercially licensed overhead data.
+- **Small exhaustive dataset (196 frames total):** Our largest constraint was having only 196 exhaustively hand-labelled CCTV frames, split into 80 frames across 4 cameras for training (`VAL_80`) and 116 frames across 6 unseen cameras for testing (`TEST_116`). That small camera pool is why Offline GRPO overfit `VAL_80` on both native Qwen VLMs (`72.5%` down to `68.6%` on 35B). Because a single SFT pass over just 80 frames from 4 cameras already delivered a 4.0-point F1 gain on 35B and a 13.0-point gain on 4B across completely unseen cameras, we hypothesise that scaling to a larger and more varied exhaustive dataset covering thousands of frames across dozens of sites, weather conditions, and night or IR feeds could yield much larger gains from both SFT and verifiable-reward GRPO.
+- **Evaluation repeats:** All `TEST_116` scores come from one greedy run at `temperature=0.0` (`repeats=1`) rather than multi-seed averages.
+- **Dataset licensing:** VisDrone-DET carries a non-commercial research license under CC BY-NC-SA 3.0, so any commercial deployment needs to replace the VisDrone overhead replay subset with commercially licensed overhead data.
