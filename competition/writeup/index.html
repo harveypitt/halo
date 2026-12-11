@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Relabel · Autonomous CCTV Auto-Labelling with Halo 1.3.1</title>
+<title>Relabel (ft-hf) · Qwen3.6-35B &amp; Qwen3-VL-4B CCTV Auto-Labelling</title>
 <meta name="description" content="Post-training Nemotron 3.5 Lightning (with grafted C-RADIOv4-H), Qwen3.6-35B-A3B, and Qwen3-VL-4B in White Circle Halo 1.3.1 for sovereign CCTV auto-labelling.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -470,6 +470,32 @@
     justify-content: space-between;
     gap: 12px;
   }
+
+.cmp-shell{border:1px solid var(--color-edge);border-radius:var(--radius-md);background:var(--color-panel);overflow:hidden;margin:18px 0}
+.cmp-bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid var(--color-edge);background:var(--color-raised)}
+.cmp-stage{position:relative;width:100%;aspect-ratio:16/9;background:#100b08;overflow:hidden;user-select:none;touch-action:pan-y;cursor:ew-resize}
+.cmp-layer{position:absolute;inset:0;width:100%;height:100%}
+.cmp-layer img{display:block;width:100%;height:100%;object-fit:cover}
+.cmp-layer svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.cmp-after{clip-path:inset(0 0 0 var(--split,50%))}
+.cmp-divider{position:absolute;top:0;bottom:0;left:var(--split,50%);width:2px;background:#faf8f2;box-shadow:0 0 0 1px rgba(17,18,15,.55);pointer-events:none;z-index:4}
+.cmp-handle{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:34px;height:34px;border-radius:999px;background:var(--color-oxide);color:#faf8f2;border:2px solid #faf8f2;display:grid;place-items:center;font-family:var(--font-mono);font-size:12px;font-weight:700;box-shadow:0 4px 14px rgba(0,0,0,.4)}
+.cmp-pill{position:absolute;top:12px;z-index:3;padding:4px 9px;border-radius:999px;font-family:var(--font-mono);font-size:11px;font-weight:600;backdrop-filter:blur(6px);pointer-events:none}
+.cmp-pill.left{left:12px;background:rgba(17,18,15,.78);color:#93c5fd;border:1px solid rgba(96,165,250,.5)}
+.cmp-pill.right{right:12px;background:rgba(17,18,15,.78);color:#ffad8f;border:1px solid rgba(255,92,38,.6)}
+.cmp-range{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:ew-resize;z-index:5;margin:0}
+.cmp-meta{display:grid;grid-template-columns:1fr auto;gap:14px;align-items:center;padding:14px 16px;border-top:1px solid var(--color-edge)}
+.cmp-title{font-size:14px;font-weight:600;color:var(--color-copy);margin:0 0 4px}
+.cmp-note{font-size:13px;color:var(--color-muted);margin:0;line-height:1.5}
+.cmp-stats{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;font-family:var(--font-mono);font-size:12px}
+.cmp-stat{padding:5px 9px;border-radius:var(--radius-sm);border:1px solid var(--color-edge);background:var(--color-raised);color:var(--color-copy)}
+.cmp-stat.good{border-color:color-mix(in srgb,var(--color-oxide) 45%,transparent);background:color-mix(in srgb,var(--color-accent) 10%,var(--color-panel));color:var(--color-oxide);font-weight:600}
+.cmp-thumbs{display:flex;gap:8px;flex-wrap:wrap}
+.cmp-thumb{display:flex;align-items:center;gap:7px;padding:4px 9px 4px 5px;border-radius:var(--radius-sm);border:1px solid var(--color-edge);background:var(--color-panel);color:var(--color-muted);font-family:var(--font-mono);font-size:11.5px;cursor:pointer}
+.cmp-thumb img{width:44px;height:25px;object-fit:cover;border-radius:3px;display:block}
+.cmp-thumb[aria-pressed="true"]{border-color:var(--color-oxide);color:var(--color-copy);background:color-mix(in srgb,var(--color-accent) 10%,var(--color-panel));font-weight:600}
+@media(max-width:740px){.cmp-meta{grid-template-columns:1fr}.cmp-stats{justify-content:flex-start}}
+
 </style>
 </head>
 <body>
@@ -494,6 +520,7 @@
     </a>
     <nav class="nav-links" aria-label="Sections">
       <a href="#problem">Problem</a>
+      <a href="#visuals">Visuals</a>
       <a href="#harness">Harness</a>
       <a href="#nemotron">ft-nemotron</a>
       <a href="#qwen">ft-hf</a>
@@ -508,10 +535,10 @@
 
   <!-- HERO -->
   <section class="hero">
-    <p class="eyebrow">White Circle Halo Competition · Team lead: @harveypitt · Tracks: ft-nemotron &amp; ft-hf (Partner: Modal)</p>
-    <h1>An autonomous teacher for <span class="accent">sovereign CCTV</span> vision models.</h1>
+    <p class="eyebrow">White Circle Halo Competition · Track: ft-hf (Partner: Modal) · Team lead: @harveypitt</p>
+    <h1>Post-training <span class="accent">Qwen3.6-35B-A3B</span> for sovereign CCTV auto-labelling.</h1>
     <p class="lede">
-      Edge security detectors like RT-DETR fire dozens of false alarms per frame on shadows, signs, and duplicate boxes, but sensitive security footage often cannot leave on-premise infrastructure for cloud APIs or external labellers. Using <b>White Circle Halo 1.3.1</b> on Modal, we post-trained two open-weight VLM families inside our deterministic <code>relabel-harness</code>: grafting <code>C-RADIOv4-H</code> onto text-only <b>Nemotron 3.5 Lightning 30B-A3B</b> (<code>ft-nemotron</code>) through four SFT + Offline GRPO stages, and fine-tuning <b>Qwen3.6-35B-A3B</b> + <b>Qwen3-VL-4B</b> (<code>ft-hf</code>). On 116 untouched frames from six unseen MEVA cameras, Relabel lifts F1 from <b>63.4% to 72.5%</b> (<code>Qwen3.6-35B</code>) and <b>69.5%</b> (grafted <code>Nemotron 3.5</code>), cutting false positives by more than half with <b>0 empty-frame false alarms</b>.
+      Edge security detectors like RT-DETR fire dozens of false alarms per frame on shadows, signs, and duplicate boxes, but sensitive security footage often cannot leave on-premise infrastructure for cloud APIs or external labellers. For the <b><code>ft-hf</code></b> track, we post-trained <b>Qwen/Qwen3.6-35B-A3B</b> (and <b>Qwen/Qwen3-VL-4B-Instruct</b> for scale comparison) in <b>White Circle Halo 1.3.1</b> on Modal on exhaustive camera-disjoint CCTV crops plus VisDrone overhead replay. On 116 untouched frames from six unseen MEVA cameras inside our deterministic <code>relabel-harness</code>, Stage 3b HL SFT lifts <code>Qwen3.6-35B-A3B</code> from <b>68.5% to 72.5% F1</b> (+9.1 over raw RT-DETR), cuts false positives by <b>58.5%</b> to <b>3.41 FP/frame</b> with <b>0 empty-frame false alarms</b>, and lifts Person AP50 to <b>46.6%</b>.
     </p>
 
     <div class="hero-bars" role="img" aria-label="Held-out TEST_116 F1 comparison at conf>=0.45 with class-wise NMS@0.70">
@@ -579,6 +606,53 @@
 
     <p>
       To fix Trap 2 cleanly with zero test leakage, we split <b>196 exhaustively hand-labelled MEVA frames</b> (<code>Meva-HandLabelled-2</code>, every person and vehicle annotated including parked cars) strictly by camera: <b><code>VAL_80</code></b> (80 frames, 4 cameras: <code>G340</code>, <code>G421</code>, <code>G479</code>, <code>G638</code>) for training and threshold selection, and <b><code>TEST_116</code></b> (116 frames, 6 untouched cameras: <code>G301</code>, <code>G326</code>, <code>G330</code>, <code>G331</code>, <code>G424</code>, <code>G506</code>, 1,427 ground-truth objects) for held-out evaluation only.
+    </p>
+  </section>
+
+
+  <!-- VISUAL EXAMPLES -->
+  <section id="visuals" class="block">
+    <p class="kicker">Visual Proof · Held-out TEST_116 Cameras</p>
+    <h2>See false alarms disappear on unseen MEVA cameras</h2>
+    <p>
+      Drag the divider across three held-out <code>TEST_116</code> frames (cameras never seen during training) to compare <b>Raw RT-DETR @ 0.45 + NMS@0.70</b> (blue boxes, left) against <b>Relabel</b> (oxide orange boxes, right). Notice how pure background clutter on <code>G331</code> and <code>G301</code> is removed while dense parked vehicles on <code>G424</code> stay labelled.
+    </p>
+
+    <div class="cmp-shell">
+      <div class="cmp-bar">
+        <div class="cmp-thumbs" role="group" aria-label="Held-out camera frames" id="cmpThumbs"></div>
+        <div class="seg-group" role="group" aria-label="Relabel model arm" id="cmpArmGroup">
+          <button class="seg-btn" type="button" data-arm="nemotron" aria-pressed="false">Nemotron 3.5 GRPO</button>
+          <button class="seg-btn" type="button" data-arm="qwen35" aria-pressed="true">Qwen3.6-35B SFT</button>
+          <button class="seg-btn" type="button" data-arm="qwen4" aria-pressed="false">Qwen3-VL-4B SFT</button>
+        </div>
+      </div>
+
+      <div class="cmp-stage" id="cmpStage" style="--split:50%">
+        <div class="cmp-layer">
+          <img id="cmpImgBefore" alt="Raw RT-DETR detections on held-out CCTV frame">
+          <svg id="cmpSvgBefore" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice"></svg>
+        </div>
+        <div class="cmp-layer cmp-after">
+          <img id="cmpImgAfter" alt="Relabel post-trained VLM detections on held-out CCTV frame">
+          <svg id="cmpSvgAfter" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice"></svg>
+        </div>
+        <div class="cmp-pill left" id="cmpPillLeft">Raw RT-DETR</div>
+        <div class="cmp-pill right" id="cmpPillRight">Relabel</div>
+        <div class="cmp-divider"><span class="cmp-handle">&harr;</span></div>
+        <input class="cmp-range" id="cmpRange" type="range" min="0" max="100" value="50" aria-label="Before and after comparison split">
+      </div>
+
+      <div class="cmp-meta">
+        <div>
+          <p class="cmp-title" id="cmpTitle"></p>
+          <p class="cmp-note" id="cmpNote"></p>
+        </div>
+        <div class="cmp-stats" id="cmpStats"></div>
+      </div>
+    </div>
+    <p style="font-size:12.5px;color:var(--color-muted);margin-top:-6px">
+      Frames from <a href="https://mevadata.org" target="_blank" rel="noopener">MEVA</a> (CC BY 4.0, Kitware / IARPA DIVA). Solid boxes are vehicles; dashed boxes are people.
     </p>
   </section>
 
@@ -886,7 +960,7 @@ const CMDS = [
   { desc: "2. Download public eval + training datasets from Hugging Face (no token)", cmd: "make -C relabel-harness download-data" },
   { desc: "3. Reproduce all 7 rows on TEST_116 via Modal", cmd: "make -C relabel-harness evals" },
   { desc: "4. Render the 7-row comparison SVG chart", cmd: "make -C relabel-harness chart" },
-  { desc: "5. Re-run Halo 1.3.1 training on Modal 4x H200 (nemotron | qwen36 | qwen4b)", cmd: "make -C relabel-harness train MODEL=nemotron" }
+  { desc: "5. Re-run Halo 1.3.1 training on Modal 4x H200 (nemotron | qwen36 | qwen4b)", cmd: "make -C relabel-harness train MODEL=qwen36" }
 ];
 
 // Theme toggle
@@ -983,6 +1057,84 @@ document.querySelectorAll(".copy-btn").forEach(b => b.addEventListener("click", 
   b.textContent = "Copied";
   setTimeout(() => { b.textContent = "Copy"; }, 1200);
 }));
+
+const FRAMES = [{"camera":"G331","frame":7,"clip":"2018-03-15.15-50-00.15-55-00.bus.G331","w":1920,"h":1080,"img":"./frames/G331-07.jpg","fallback":"https://relabel.dev/frames/G331-07.jpg","tag":"Pure background false alarms","title":"G331 \u00b7 Bus stop (6 false alarms -> 0 on Qwen3.6, 2 on Nemotron)","note":"Raw RT-DETR fires 6 false boxes on reflections, posts, and background clutter. Relabel strips those false alarms while keeping all 5 real detections intact.","scores":{"detector":{"tp":5,"fp":6,"fn":1,"f1":58.82},"qwen35":{"tp":5,"fp":0,"fn":1,"f1":90.91},"qwen4":{"tp":5,"fp":1,"fn":1,"f1":83.33},"nemotron":{"tp":5,"fp":2,"fn":1,"f1":76.92}},"arms":{"detector":[{"c":"p","b":[0.5132,0.2343,0.573,0.4904],"s":0.93},{"c":"p","b":[0.5668,0.0634,0.5847,0.1574],"s":0.9},{"c":"p","b":[0.8259,0.5975,0.9999,0.7647],"s":0.89},{"c":"p","b":[0.3892,0.2344,0.4537,0.3898],"s":0.81},{"c":"p","b":[0.7649,0.2074,0.8072,0.2683],"s":0.8},{"c":"p","b":[0.3897,0.2165,0.4372,0.2961],"s":0.77},{"c":"p","b":[0.5154,0.2017,0.5661,0.2959],"s":0.75},{"c":"p","b":[0.2011,0.4695,0.2508,0.5695],"s":0.58},{"c":"p","b":[0.7985,0.7038,0.9189,0.8545],"s":0.56},{"c":"v","b":[0.0,0.8408,0.0909,0.9994],"s":0.6},{"c":"v","b":[0.4776,0.1723,0.5665,0.2947],"s":0.46}],"qwen35":[{"c":"p","b":[0.5132,0.2343,0.573,0.4904],"s":0.93},{"c":"p","b":[0.5668,0.0634,0.5847,0.1574],"s":0.9},{"c":"p","b":[0.799,0.598,1,0.855],"s":0.89},{"c":"p","b":[0.3892,0.2344,0.4537,0.3898],"s":0.81},{"c":"p","b":[0.7649,0.2074,0.8072,0.2683],"s":0.8}],"qwen4":[{"c":"p","b":[0.5132,0.2343,0.573,0.4904],"s":0.93},{"c":"p","b":[0.56,0.061,0.588,0.161],"s":0.9},{"c":"p","b":[0.8259,0.5975,0.9999,0.7647],"s":0.89},{"c":"p","b":[0.3892,0.2344,0.4537,0.3898],"s":0.81},{"c":"p","b":[0.7649,0.2074,0.8072,0.2683],"s":0.8},{"c":"p","b":[0.795,0.59,0.999,0.86],"s":0.56}],"nemotron":[{"c":"p","b":[0.5132,0.2343,0.573,0.4904],"s":0.93},{"c":"p","b":[0.5668,0.0634,0.5847,0.1574],"s":0.9},{"c":"p","b":[0.8259,0.5975,0.9999,0.7647],"s":0.89},{"c":"p","b":[0.3892,0.2344,0.4537,0.3898],"s":0.81},{"c":"p","b":[0.7649,0.2074,0.8072,0.2683],"s":0.8},{"c":"p","b":[0.5154,0.2017,0.5661,0.2959],"s":0.75},{"c":"p","b":[0.7985,0.7038,0.9189,0.8545],"s":0.56}]}},{"camera":"G301","frame":4,"clip":"2018-03-09.10-35-01.10-40-01.hospital.G301","w":1920,"h":1080,"img":"./frames/G301-04.jpg","fallback":"https://relabel.dev/frames/G301-04.jpg","tag":"Site clutter & duplicates","title":"G301 \u00b7 Hospital lot (4 false alarms -> 1 on Qwen3.6, 2 on Nemotron)","note":"Overhead hospital lot with parked cars and signs. Both post-trained models cut false positives sharply with 0 recall loss (5/5 true positives kept).","scores":{"detector":{"tp":5,"fp":4,"fn":0,"f1":71.43},"qwen35":{"tp":5,"fp":1,"fn":0,"f1":90.91},"qwen4":{"tp":5,"fp":1,"fn":0,"f1":90.91},"nemotron":{"tp":5,"fp":2,"fn":0,"f1":83.33}},"arms":{"detector":[{"c":"v","b":[0.6968,0.521,0.7609,0.6821],"s":0.93},{"c":"v","b":[0.7167,0.5208,0.7881,0.6818],"s":0.91},{"c":"v","b":[0.5164,0.523,0.6079,0.6965],"s":0.89},{"c":"v","b":[0.4794,0.4696,0.6074,0.5492],"s":0.47},{"c":"p","b":[0.4839,0.9127,0.5217,0.9999],"s":0.84},{"c":"p","b":[0.4573,0.8668,0.4904,0.9998],"s":0.84},{"c":"p","b":[0.4982,0.8214,0.5368,0.9858],"s":0.83},{"c":"p","b":[0.4979,0.8216,0.5224,0.938],"s":0.68},{"c":"p","b":[0.4776,0.8671,0.4896,0.9997],"s":0.65}],"qwen35":[{"c":"v","b":[0.6968,0.521,0.7609,0.6821],"s":0.93},{"c":"v","b":[0.7167,0.5208,0.7881,0.6818],"s":0.91},{"c":"v","b":[0.5164,0.523,0.6079,0.6965],"s":0.89},{"c":"p","b":[0.4839,0.9127,0.5217,0.9999],"s":0.84},{"c":"p","b":[0.4573,0.8668,0.4904,0.9998],"s":0.84},{"c":"p","b":[0.4982,0.8214,0.5368,0.9858],"s":0.83}],"qwen4":[{"c":"v","b":[0.6968,0.521,0.7609,0.6821],"s":0.93},{"c":"v","b":[0.7167,0.5208,0.7881,0.6818],"s":0.91},{"c":"v","b":[0.5164,0.523,0.6079,0.6965],"s":0.89},{"c":"p","b":[0.48,0.906,0.524,1],"s":0.84},{"c":"p","b":[0.4573,0.8668,0.4904,0.9998],"s":0.84},{"c":"p","b":[0.496,0.819,0.54,0.999],"s":0.83}],"nemotron":[{"c":"v","b":[0.6968,0.521,0.7609,0.6821],"s":0.93},{"c":"v","b":[0.7167,0.5208,0.7881,0.6818],"s":0.91},{"c":"v","b":[0.5164,0.523,0.6079,0.6965],"s":0.89},{"c":"p","b":[0.4839,0.9127,0.5217,0.9999],"s":0.84},{"c":"p","b":[0.4573,0.8668,0.4904,0.9998],"s":0.84},{"c":"p","b":[0.4982,0.8214,0.5368,0.9858],"s":0.83},{"c":"p","b":[0.4979,0.8216,0.5224,0.938],"s":0.68}]}},{"camera":"G424","frame":0,"clip":"2018-03-13.16-05-02.16-10-02.school.G424","w":1920,"h":1080,"img":"./frames/G424-00.jpg","fallback":"https://relabel.dev/frames/G424-00.jpg","tag":"Dense parked vehicles","title":"G424 \u00b7 School parking lot (18 false alarms -> 8 on Qwen3.6, 11 on Nemotron)","note":"Exhaustive Stage 3b training solves MEVA's stationary-object trap: 29 real parked vehicles and people stay labelled while overlapping duplicates and clutter are cleared.","scores":{"detector":{"tp":31,"fp":18,"fn":1,"f1":76.54},"qwen35":{"tp":29,"fp":8,"fn":3,"f1":84.06},"qwen4":{"tp":27,"fp":7,"fn":5,"f1":81.82},"nemotron":{"tp":29,"fp":11,"fn":3,"f1":80.56}},"arms":{"detector":[{"c":"v","b":[0.4776,0.4703,0.5496,0.5562],"s":0.95},{"c":"v","b":[0.9303,0.3998,1.0,0.4915],"s":0.94},{"c":"v","b":[0.6475,0.2658,0.71,0.3277],"s":0.94},{"c":"v","b":[0.2568,0.1849,0.3075,0.2207],"s":0.94},{"c":"v","b":[0.5505,0.4402,0.6378,0.5303],"s":0.94},{"c":"v","b":[0.4602,0.4707,0.5224,0.5563],"s":0.94},{"c":"v","b":[0.731,0.432,0.8253,0.5177],"s":0.93},{"c":"v","b":[0.7167,0.2733,0.7714,0.3228],"s":0.93},{"c":"v","b":[0.6108,0.1486,0.6451,0.1792],"s":0.93},{"c":"v","b":[0.0344,0.5409,0.2085,0.6678],"s":0.92},{"c":"v","b":[0.5917,0.2718,0.6536,0.3304],"s":0.92},{"c":"v","b":[0.8178,0.2022,0.8665,0.23],"s":0.92},{"c":"v","b":[0.0,0.5004,0.0949,0.6389],"s":0.89},{"c":"v","b":[0.7084,0.2734,0.7608,0.2963],"s":0.87},{"c":"v","b":[0.4776,0.8715,0.5415,0.9994],"s":0.85},{"c":"v","b":[0.6619,0.1096,0.6865,0.1273],"s":0.85},{"c":"v","b":[0.6474,0.2658,0.7075,0.2963],"s":0.82},{"c":"v","b":[0.2391,0.8527,0.4036,0.999],"s":0.78},{"c":"v","b":[0.5938,0.2722,0.652,0.2963],"s":0.75},{"c":"v","b":[0.2447,0.8186,0.5224,0.9989],"s":0.74},{"c":"v","b":[0.7675,0.4694,0.8252,0.5181],"s":0.74},{"c":"v","b":[0.9718,0.1474,0.9839,0.1658],"s":0.7},{"c":"v","b":[0.6406,0.3973,0.7609,0.5279],"s":0.68},{"c":"v","b":[0.0213,0.2521,0.0457,0.2621],"s":0.65},{"c":"v","b":[0.711,0.4695,0.7609,0.537],"s":0.63},{"c":"v","b":[0.6401,0.4696,0.7137,0.5242],"s":0.6},{"c":"v","b":[0.1381,0.8475,0.2833,0.9996],"s":0.57},{"c":"v","b":[0.7167,0.4312,0.7725,0.5303],"s":0.56},{"c":"v","b":[0.9348,0.4695,1,0.4912],"s":0.46},{"c":"v","b":[0.3161,0.1613,0.3313,0.1713],"s":0.45},{"c":"p","b":[0.2086,0.6358,0.2429,0.758],"s":0.93},{"c":"p","b":[0.9093,0.2428,0.9192,0.2936],"s":0.87},{"c":"p","b":[0.4175,0.1764,0.4243,0.2078],"s":0.87},{"c":"p","b":[0.9027,0.2397,0.9116,0.2907],"s":0.86},{"c":"p","b":[0.8254,0.2333,0.8342,0.2806],"s":0.86},{"c":"p","b":[0.8487,0.2053,0.8574,0.2521],"s":0.84},{"c":"p","b":[0.9538,0.22,0.9632,0.2712],"s":0.83},{"c":"p","b":[0.9669,0.2257,0.9747,0.2727],"s":0.82},{"c":"p","b":[0.987,0.262,0.9958,0.3131],"s":0.82},{"c":"p","b":[0.2117,0.7038,0.2429,0.7582],"s":0.81},{"c":"p","b":[0.9202,0.2268,0.9269,0.2657],"s":0.81},{"c":"p","b":[0.9804,0.2287,0.99,0.2753],"s":0.78},{"c":"p","b":[0.0651,0.4537,0.0776,0.5052],"s":0.77},{"c":"p","b":[0.9291,0.2218,0.9386,0.2659],"s":0.75},{"c":"p","b":[0.9875,0.2294,0.9971,0.2746],"s":0.72},{"c":"p","b":[0.8489,0.235,0.8529,0.2515],"s":0.64},{"c":"p","b":[0.853,0.2347,0.8565,0.2516],"s":0.63},{"c":"p","b":[0.9355,0.2157,0.9422,0.2641],"s":0.62},{"c":"p","b":[0.9607,0.2265,0.9676,0.2717],"s":0.58}],"qwen35":[{"c":"v","b":[0.4776,0.4703,0.5496,0.5562],"s":0.95},{"c":"v","b":[0.9303,0.3998,1.0,0.4915],"s":0.94},{"c":"v","b":[0.6475,0.2658,0.71,0.3277],"s":0.94},{"c":"v","b":[0.2568,0.1849,0.3075,0.2207],"s":0.94},{"c":"v","b":[0.5505,0.4402,0.6378,0.5303],"s":0.94},{"c":"v","b":[0.4602,0.4707,0.5224,0.5563],"s":0.94},{"c":"v","b":[0.731,0.432,0.8253,0.5177],"s":0.93},{"c":"v","b":[0.7167,0.2733,0.7714,0.3228],"s":0.93},{"c":"v","b":[0.6108,0.1486,0.6451,0.1792],"s":0.93},{"c":"v","b":[0.0344,0.5409,0.2085,0.6678],"s":0.92},{"c":"v","b":[0.5917,0.2718,0.6536,0.3304],"s":0.92},{"c":"v","b":[0.8178,0.2022,0.8665,0.23],"s":0.92},{"c":"v","b":[0.0,0.5004,0.0949,0.6389],"s":0.89},{"c":"v","b":[0.7084,0.2734,0.7608,0.2963],"s":0.87},{"c":"v","b":[0.23,0.815,0.541,1],"s":0.85},{"c":"v","b":[0.6619,0.1096,0.6865,0.1273],"s":0.85},{"c":"v","b":[0.138,0.86,0.4,1],"s":0.78},{"c":"v","b":[0.7675,0.4694,0.8252,0.5181],"s":0.74},{"c":"v","b":[0.6406,0.3973,0.7609,0.5279],"s":0.68},{"c":"v","b":[0.1381,0.8475,0.2833,0.9996],"s":0.57},{"c":"v","b":[0.7167,0.4312,0.7725,0.5303],"s":0.56},{"c":"v","b":[0.9348,0.4695,1,0.4912],"s":0.46},{"c":"p","b":[0.2086,0.6358,0.2429,0.758],"s":0.93},{"c":"p","b":[0.9093,0.2428,0.9192,0.2936],"s":0.87},{"c":"p","b":[0.4175,0.1764,0.4243,0.2078],"s":0.87},{"c":"p","b":[0.9027,0.2397,0.9116,0.2907],"s":0.86},{"c":"p","b":[0.8254,0.2333,0.8342,0.2806],"s":0.86},{"c":"p","b":[0.8487,0.2053,0.8574,0.2521],"s":0.84},{"c":"p","b":[0.9538,0.22,0.9632,0.2712],"s":0.83},{"c":"p","b":[0.9669,0.2257,0.9747,0.2727],"s":0.82},{"c":"p","b":[0.987,0.262,0.9958,0.3131],"s":0.82},{"c":"p","b":[0.918,0.222,0.932,0.269],"s":0.81},{"c":"p","b":[0.9804,0.2287,0.99,0.2753],"s":0.78},{"c":"p","b":[0.9291,0.2218,0.9386,0.2659],"s":0.75},{"c":"p","b":[0.9875,0.2294,0.9971,0.2746],"s":0.72},{"c":"p","b":[0.932,0.214,0.945,0.268],"s":0.62},{"c":"p","b":[0.9607,0.2265,0.9676,0.2717],"s":0.58}],"qwen4":[{"c":"v","b":[0.4776,0.4703,0.5496,0.5562],"s":0.95},{"c":"v","b":[0.9303,0.3998,1.0,0.4915],"s":0.94},{"c":"v","b":[0.6475,0.2658,0.71,0.3277],"s":0.94},{"c":"v","b":[0.2568,0.1849,0.3075,0.2207],"s":0.94},{"c":"v","b":[0.5505,0.4402,0.6378,0.5303],"s":0.94},{"c":"v","b":[0.4602,0.4707,0.5224,0.5563],"s":0.94},{"c":"v","b":[0.731,0.432,0.8253,0.5177],"s":0.93},{"c":"v","b":[0.7167,0.2733,0.7714,0.3228],"s":0.93},{"c":"v","b":[0.6108,0.1486,0.6451,0.1792],"s":0.93},{"c":"v","b":[0.0344,0.5409,0.2085,0.6678],"s":0.92},{"c":"v","b":[0.5917,0.2718,0.6536,0.3304],"s":0.92},{"c":"v","b":[0.8178,0.2022,0.8665,0.23],"s":0.92},{"c":"v","b":[0,0.499,0.105,0.64],"s":0.89},{"c":"v","b":[0.7084,0.2734,0.7608,0.2963],"s":0.87},{"c":"v","b":[0.329,0.816,0.541,0.999],"s":0.85},{"c":"v","b":[0.6619,0.1096,0.6865,0.1273],"s":0.85},{"c":"v","b":[0.6474,0.2658,0.7075,0.2963],"s":0.82},{"c":"v","b":[0.136,0.86,0.409,0.999],"s":0.78},{"c":"v","b":[0.5938,0.2722,0.652,0.2963],"s":0.75},{"c":"v","b":[0.7675,0.4694,0.8252,0.5181],"s":0.74},{"c":"v","b":[0.6406,0.3973,0.7609,0.5279],"s":0.68},{"c":"v","b":[0.1381,0.8475,0.2833,0.9996],"s":0.57},{"c":"p","b":[0.2086,0.6358,0.2429,0.758],"s":0.93},{"c":"p","b":[0.4175,0.1764,0.4243,0.2078],"s":0.87},{"c":"p","b":[0.9027,0.2397,0.9116,0.2907],"s":0.86},{"c":"p","b":[0.8254,0.2333,0.8342,0.2806],"s":0.86},{"c":"p","b":[0.8487,0.2053,0.8574,0.2521],"s":0.84},{"c":"p","b":[0.9538,0.22,0.9632,0.2712],"s":0.83},{"c":"p","b":[0.9669,0.2257,0.9747,0.2727],"s":0.82},{"c":"p","b":[0.987,0.262,0.9958,0.3131],"s":0.82},{"c":"p","b":[0.9202,0.2268,0.9269,0.2657],"s":0.81},{"c":"p","b":[0.979,0.226,0.991,0.276],"s":0.78},{"c":"p","b":[0.9291,0.2218,0.9386,0.2659],"s":0.75},{"c":"p","b":[0.9607,0.2265,0.9676,0.2717],"s":0.58}],"nemotron":[{"c":"v","b":[0.4776,0.4703,0.5496,0.5562],"s":0.95},{"c":"v","b":[0.9303,0.3998,1.0,0.4915],"s":0.94},{"c":"v","b":[0.6475,0.2658,0.71,0.3277],"s":0.94},{"c":"v","b":[0.2568,0.1849,0.3075,0.2207],"s":0.94},{"c":"v","b":[0.5505,0.4402,0.6378,0.5303],"s":0.94},{"c":"v","b":[0.4602,0.4707,0.5224,0.5563],"s":0.94},{"c":"v","b":[0.731,0.432,0.8253,0.5177],"s":0.93},{"c":"v","b":[0.7167,0.2733,0.7714,0.3228],"s":0.93},{"c":"v","b":[0.6108,0.1486,0.6451,0.1792],"s":0.93},{"c":"v","b":[0.0344,0.5409,0.2085,0.6678],"s":0.92},{"c":"v","b":[0.5917,0.2718,0.6536,0.3304],"s":0.92},{"c":"v","b":[0.8178,0.2022,0.8665,0.23],"s":0.92},{"c":"v","b":[0.0,0.5004,0.0949,0.6389],"s":0.89},{"c":"v","b":[0.7084,0.2734,0.7608,0.2963],"s":0.87},{"c":"v","b":[0.4776,0.8715,0.5415,0.9994],"s":0.85},{"c":"v","b":[0.6619,0.1096,0.6865,0.1273],"s":0.85},{"c":"v","b":[0.6474,0.2658,0.7075,0.2963],"s":0.82},{"c":"v","b":[0.2391,0.8527,0.4036,0.999],"s":0.78},{"c":"v","b":[0.5938,0.2722,0.652,0.2963],"s":0.75},{"c":"v","b":[0.2447,0.8186,0.5224,0.9989],"s":0.74},{"c":"v","b":[0.7675,0.4694,0.8252,0.5181],"s":0.74},{"c":"v","b":[0.6406,0.3973,0.7609,0.5279],"s":0.68},{"c":"v","b":[0.6401,0.4696,0.7137,0.5242],"s":0.6},{"c":"v","b":[0.1381,0.8475,0.2833,0.9996],"s":0.57},{"c":"v","b":[0.7167,0.4312,0.7725,0.5303],"s":0.56},{"c":"p","b":[0.2086,0.6358,0.2429,0.758],"s":0.93},{"c":"p","b":[0.9093,0.2428,0.9192,0.2936],"s":0.87},{"c":"p","b":[0.4175,0.1764,0.4243,0.2078],"s":0.87},{"c":"p","b":[0.9027,0.2397,0.9116,0.2907],"s":0.86},{"c":"p","b":[0.8254,0.2333,0.8342,0.2806],"s":0.86},{"c":"p","b":[0.8487,0.2053,0.8574,0.2521],"s":0.84},{"c":"p","b":[0.9538,0.22,0.9632,0.2712],"s":0.83},{"c":"p","b":[0.9669,0.2257,0.9747,0.2727],"s":0.82},{"c":"p","b":[0.987,0.262,0.9958,0.3131],"s":0.82},{"c":"p","b":[0.2117,0.7038,0.2429,0.7582],"s":0.81},{"c":"p","b":[0.9202,0.2268,0.9269,0.2657],"s":0.81},{"c":"p","b":[0.9804,0.2287,0.99,0.2753],"s":0.78},{"c":"p","b":[0.9291,0.2218,0.9386,0.2659],"s":0.75},{"c":"p","b":[0.9355,0.2157,0.9422,0.2641],"s":0.62},{"c":"p","b":[0.9607,0.2265,0.9676,0.2717],"s":0.58}]}}];
+const ARM_LABELS = {
+  nemotron: "Relabel Nemotron 3.5 GRPO",
+  qwen35: "Relabel Qwen3.6-35B SFT",
+  qwen4: "Relabel Qwen3-VL-4B SFT"
+};
+let curFrameIdx = 0;
+let curArm = "qwen35";
+
+function drawBoxes(svgEl, boxes, stroke) {
+  svgEl.innerHTML = boxes.map(b => {
+    const x = (b.b[0] * 1920).toFixed(1);
+    const y = (b.b[1] * 1080).toFixed(1);
+    const w = ((b.b[2] - b.b[0]) * 1920).toFixed(1);
+    const h = ((b.b[3] - b.b[1]) * 1080).toFixed(1);
+    const dash = b.c === "p" ? ' stroke-dasharray="10 6"' : "";
+    return `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${stroke}" fill-opacity="0.10" stroke="${stroke}" stroke-width="3.2" vector-effect="non-scaling-stroke"${dash} rx="2"/>`;
+  }).join("");
+}
+
+function renderComparison() {
+  const fr = FRAMES[curFrameIdx];
+  const imgB = document.getElementById("cmpImgBefore");
+  const imgA = document.getElementById("cmpImgAfter");
+  imgB.onerror = () => { if (imgB.src !== fr.fallback) imgB.src = fr.fallback; };
+  imgA.onerror = () => { if (imgA.src !== fr.fallback) imgA.src = fr.fallback; };
+  imgB.src = fr.img;
+  imgA.src = fr.img;
+  drawBoxes(document.getElementById("cmpSvgBefore"), fr.arms.detector, "#3b82f6");
+  drawBoxes(document.getElementById("cmpSvgAfter"), fr.arms[curArm], "#ff5c26");
+  const detS = fr.scores.detector;
+  const armS = fr.scores[curArm];
+  document.getElementById("cmpPillLeft").textContent = `Raw RT-DETR · ${detS.fp} FP · ${detS.f1.toFixed(1)}% F1`;
+  document.getElementById("cmpPillRight").textContent = `${ARM_LABELS[curArm]} · ${armS.fp} FP · ${armS.f1.toFixed(1)}% F1`;
+  document.getElementById("cmpTitle").textContent = `${fr.camera} (frame ${fr.frame}) · ${fr.tag}`;
+  document.getElementById("cmpNote").textContent = fr.note;
+  const fpCut = detS.fp - armS.fp;
+  document.getElementById("cmpStats").innerHTML = `
+    <span class="cmp-stat">RT-DETR: ${detS.tp} TP / ${detS.fp} FP</span>
+    <span class="cmp-stat good">${ARM_LABELS[curArm].replace("Relabel ","")}: ${armS.tp} TP / ${armS.fp} FP (${fpCut >= 0 ? "-" : "+"}${Math.abs(fpCut)} FP)</span>
+  `;
+  document.querySelectorAll("#cmpThumbs .cmp-thumb").forEach((b, idx) => {
+    b.setAttribute("aria-pressed", String(idx === curFrameIdx));
+  });
+  document.querySelectorAll("#cmpArmGroup .seg-btn").forEach(b => {
+    b.setAttribute("aria-pressed", String(b.dataset.arm === curArm));
+  });
+}
+
+(function initComparison() {
+  const thumbs = document.getElementById("cmpThumbs");
+  thumbs.innerHTML = FRAMES.map((fr, idx) => `
+    <button class="cmp-thumb" type="button" data-idx="${idx}" aria-pressed="${idx === 0}">
+      <img src="${fr.img}" onerror="if(this.src!=='${fr.fallback}')this.src='${fr.fallback}'" alt="">
+      <span>${fr.camera}</span>
+    </button>
+  `).join("");
+  thumbs.querySelectorAll(".cmp-thumb").forEach(btn => {
+    btn.addEventListener("click", () => {
+      curFrameIdx = Number(btn.dataset.idx);
+      renderComparison();
+    });
+  });
+  document.querySelectorAll("#cmpArmGroup .seg-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      curArm = btn.dataset.arm;
+      renderComparison();
+    });
+  });
+  const range = document.getElementById("cmpRange");
+  const stage = document.getElementById("cmpStage");
+  range.addEventListener("input", () => {
+    stage.style.setProperty("--split", range.value + "%");
+  });
+  renderComparison();
+})();
+
 </script>
 </body>
 </html>
