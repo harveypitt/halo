@@ -81,3 +81,12 @@ agents:
 notes: >-
   Final submission on branch ft-hf. HuggingFace checkpoints, dataset, public writeup Space,
   X thread, and secret-scanned Devin trajectories are all live and linked.
+limitations: >-
+  Offline GRPO Stage 4 overfit VAL_80 slightly on both native Qwen VLMs (Qwen3.6 72.5% -> 68.6%
+  TEST_116 F1; Qwen3-VL-4B 67.9% -> 67.6%), so Stage 3b HL SFT is selected as the ft-hf winner
+  and Stage 4 GRPO is reported transparently as an ablation.
+extra:
+  model: "Qwen/Qwen3.6-35B-A3B"
+  comparison_model: "Qwen/Qwen3-VL-4B-Instruct"
+  comparison_checkpoint: "https://huggingface.co/harveypitt/relabel-qwen3-vl-4b-sft"
+  harness: "relabel-harness (Relabel by Alive Intelligence, relabel.dev)"
