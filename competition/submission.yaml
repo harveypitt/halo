@@ -76,15 +76,14 @@ builds_on:
   - "engram-ae Nemotron-3.5-Lightning-Omni-30B-A3B-GGUF (https://huggingface.co/engram-ae/Nemotron-3.5-Lightning-Omni-30B-A3B-GGUF)"
   - "MEVA (CC BY 4.0, Corona et al., IEEE/CVF WACV 2021, https://mevadata.org)"
   - "VisDrone-DET (CC BY-NC-SA 3.0, Zhu et al., IEEE TPAMI 2021, https://github.com/VisDrone/VisDrone-Dataset)"
-writeup: ""
+writeup: "https://huggingface.co/spaces/harveypitt/relabel-nemotron-writeup"
 artifacts:
   - "relabel-harness/assets/relabel_7rows_test116.svg"
 agents:
   - {name: "Devin", model: "Devin (Cognition AI)"}
 notes: >-
-  Private working branch ft-nemotron. HuggingFace checkpoint and dataset are uploaded and public;
-  public writeup URL (source in competition/WRITEUP.md) and X post will be added before
-  final_review is set to true.
+  Private working branch ft-nemotron. HuggingFace checkpoint, dataset, and public writeup Space
+  are live; X post and public fork push are pending before final_review is set to true.
 limitations: >-
   Grafted vision tower fix_box coordinates remain slightly noisier than RT-DETR's original boxes
   on unseen cameras, so remove-only + deterministic NMS@0.70 is used at inference. Vehicle AP50
