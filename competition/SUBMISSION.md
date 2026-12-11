@@ -41,7 +41,7 @@ Stage 4 Offline GRPO runs on `4x H200` via Modal (`make -C relabel-harness train
 
 ## Limits
 
-Because the grafted vision tower's `fix_box` coordinates are slightly noisier than RT-DETR's native boxes on unseen cameras, `remove-only + NMS@0.70` is used at inference. Vehicle AP50 traded off slightly under GRPO (`84.3% → 80.0%`) for higher precision and `-21%` fewer FPs. Public writeup is live at `https://huggingface.co/spaces/harveypitt/relabel-nemotron-writeup`; X post and public fork push are pending before setting `final_review: true`.
+Because the grafted vision tower's `fix_box` coordinates are slightly noisier than RT-DETR's native boxes on unseen cameras, `remove-only + NMS@0.70` is used at inference. Vehicle AP50 traded off slightly under GRPO (`84.3% → 80.0%`) for higher precision and `-21%` fewer FPs. Public writeup is live at `https://huggingface.co/spaces/harveypitt/relabel-nemotron-writeup`; X post is live at `https://x.com/harv_net/status/2131420220799517164`; public fork push and `final_review: true` are ready pending final sign-off.
 
 ## Acknowledgment
 
