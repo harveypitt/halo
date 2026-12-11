@@ -41,7 +41,7 @@ Training runs on `4x H200` via Modal (`make -C relabel-harness train MODEL=qwen3
 
 ## Limits
 
-Offline GRPO slightly overfit `VAL_80` on both native Qwen VLMs (reported above as an ablation), so Stage 3b HL SFT is shipped as the `ft-hf` model. Public writeup is live at `https://huggingface.co/spaces/harveypitt/relabel-qwen-writeup`; X post is live at `https://x.com/harv_net/status/2131420220799517164`; public fork push and `final_review: true` are ready pending final sign-off.
+Offline GRPO slightly overfit `VAL_80` on both native Qwen VLMs (reported above as an ablation), so Stage 3b HL SFT is shipped as the `ft-hf` model. Public writeup is live at `https://huggingface.co/spaces/harveypitt/relabel-qwen-writeup`; X post is live at `https://x.com/harv_net/status/2131420220799517164`; final submission is pushed to `harveypitt/halo` (`ft-hf`) with `final_review: true`.
 
 ## Acknowledgment
 
