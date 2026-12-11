@@ -68,7 +68,8 @@ partner:
   video: ""
 
 final_review: false
-trajectories: []
+trajectories:
+  - "competition/trajectories.tar.gz"
 builds_on:
   - "White Circle Halo 1.3.1 (https://github.com/whitecircle/halo)"
   - "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16 and nvidia/C-RADIOv4-H (NVIDIA Open Model License)"
