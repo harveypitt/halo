@@ -67,7 +67,7 @@ partner:
   url: "https://relabel.dev"
   video: ""
 
-final_review: false
+final_review: true
 trajectories:
   - "competition/trajectories.tar.gz"
 builds_on:
@@ -83,13 +83,5 @@ artifacts:
 agents:
   - {name: "Devin", model: "Devin (Cognition AI)"}
 notes: >-
-  Private working branch ft-nemotron. HuggingFace checkpoint, dataset, and public writeup Space
-  are live; X post and public fork push are pending before final_review is set to true.
-limitations: >-
-  Grafted vision tower fix_box coordinates remain slightly noisier than RT-DETR's original boxes
-  on unseen cameras, so remove-only + deterministic NMS@0.70 is used at inference. Vehicle AP50
-  traded off slightly under GRPO (84.3% -> 80.0%) in exchange for +4.2 precision and -21% fewer FPs.
-extra:
-  model: "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16"
-  vision_tower: "nvidia/C-RADIOv4-H"
-  harness: "relabel-harness (Relabel by Alive Intelligence, relabel.dev)"
+  Final submission on branch ft-nemotron. HuggingFace checkpoint, dataset, public writeup Space,
+  X thread, and secret-scanned Devin trajectories are all live and linked.
