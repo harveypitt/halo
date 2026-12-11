@@ -10,7 +10,7 @@
 
 ## What changed and why
 
-We built **Relabel by Alive Intelligence (`relabel.dev`)** in `relabel-harness/` and post-trained `Qwen/Qwen3.6-35B-A3B` (plus `Qwen/Qwen3-VL-4B-Instruct` for scale comparison) with `whitehalo==1.3.1` to review RT-DETR CCTV proposals via full-frame + zoomed crop JSON decisions (`keep`, `remove`, `fix_box`). Standard MEVA annotations omit stationary parked vehicles and idle people, causing naive SFT to delete valid static objects. Training on exhaustive camera-disjoint hand-labelled crops (`VAL_80`, 4 cameras) plus VisDrone overhead replay—paired with deterministic `conf>=0.45` filtering and class-wise `NMS@0.70` baked into `relabel-harness/relabel/`—eliminates duplicate boxes and background false alarms without leaking any test cameras.
+We built **Relabel by Alive Intelligence (`relabel.dev`)** in `relabel-harness/` and post-trained `Qwen/Qwen3.6-35B-A3B` (plus `Qwen/Qwen3-VL-4B-Instruct` for scale comparison) with `whitehalo==1.3.1` to review RT-DETR CCTV proposals via full-frame + zoomed crop JSON decisions (`keep`, `remove`, `fix_box`). Standard MEVA annotations omit stationary parked vehicles and idle people, causing naive SFT to delete valid static objects. Training on exhaustive camera-disjoint hand-labelled crops (`VAL_80`, 4 cameras) plus VisDrone overhead replay, paired with deterministic `conf>=0.45` filtering and class-wise `NMS@0.70` baked into `relabel-harness/relabel/`, eliminates duplicate boxes and background false alarms without leaking any test cameras.
 
 ## Result
 
@@ -36,8 +36,8 @@ Training runs on `4x H200` via Modal (`make -C relabel-harness train MODEL=qwen3
 
 - White Circle Halo `1.3.1` (`https://github.com/whitecircle/halo`)
 - `Qwen/Qwen3.6-35B-A3B` and `Qwen/Qwen3-VL-4B-Instruct` (Apache 2.0)
-- **MEVA** (CC BY 4.0, Kitware / IARPA DIVA) — Corona et al., *"MEVA: A Large-Scale Multiview, Multimodal Video Dataset for Activity Detection,"* IEEE/CVF WACV 2021 (`https://mevadata.org`)
-- **VisDrone-DET** (CC BY-NC-SA 3.0, AISKYEYE Team) — Zhu et al., *"Detection and Tracking Meet Drones Challenge,"* IEEE TPAMI 2021 (`https://github.com/VisDrone/VisDrone-Dataset`)
+- **MEVA** (CC BY 4.0, Kitware / IARPA DIVA): Corona et al., *"MEVA: A Large-Scale Multiview, Multimodal Video Dataset for Activity Detection,"* IEEE/CVF WACV 2021 (`https://mevadata.org`)
+- **VisDrone-DET** (CC BY-NC-SA 3.0, AISKYEYE Team): Zhu et al., *"Detection and Tracking Meet Drones Challenge,"* IEEE TPAMI 2021 (`https://github.com/VisDrone/VisDrone-Dataset`)
 
 ## Limits
 
