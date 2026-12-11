@@ -9,7 +9,7 @@ pinned: false
 license: apache-2.0
 tags:
   - halo-competition
-short_description: Post-training Qwen3.6-35B-A3B and Qwen3-VL-4B-Instruct in Halo 1.3.1 for sovereign CCTV auto-labelling inside the deterministic Relabel harness.
+short_description: Qwen3.6-35B & Qwen3-VL-4B CCTV auto-labelling in Halo 1.3.1
 models:
   - harveypitt/relabel-qwen3.6-35b-a3b-sft
   - harveypitt/relabel-qwen3-vl-4b-sft
