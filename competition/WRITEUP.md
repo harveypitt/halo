@@ -112,7 +112,7 @@ make -C relabel-harness train MODEL=nemotron
 
 - White Circle Halo `1.3.1` (`base_commit: f46dfdbb0bd1217101ed308fd449485d0602d01e`, `https://github.com/whitecircle/halo`) provided the SFT and multimodal Offline GRPO training framework.
 - `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` and `nvidia/C-RADIOv4-H` (NVIDIA Open Model License) supplied the base text model and grafted vision tower.
-- Vision-grafting prior art: [TNG Technology Consulting](https://huggingface.co/blog/tngtech/making-nvidia-nemotron-35-lightning-see) and [engram-ae/Nemotron-3.5-Lightning-Omni-30B-A3B-GGUF](https://huggingface.co/engram-ae/Nemotron-3.5-Lightning-Omni-30B-A3B-GGUF).
+- Vision-grafting inspiration: [TNG Technology Consulting](https://huggingface.co/blog/tngtech/making-nvidia-nemotron-35-lightning-see) and [engram-ae/Nemotron-3.5-Lightning-Omni-30B-A3B-GGUF](https://huggingface.co/engram-ae/Nemotron-3.5-Lightning-Omni-30B-A3B-GGUF).
 - RT-DETR (`rtdetr_r50vd`) and ByteTrack generated first-stage proposal drafts.
 - MEVA (Multiview Extended Video with Activities) is licensed under CC BY 4.0 by Kitware / IARPA DIVA. K. Corona, K. Osterdahl, R. Collins, and A. Hoogs, *"MEVA: A Large-Scale Multiview, Multimodal Video Dataset for Activity Detection,"* IEEE/CVF WACV 2021. `https://mevadata.org`
 - VisDrone-DET is licensed under CC BY-NC-SA 3.0 for non-commercial academic and research use by the AISKYEYE Team, Tianjin University. P. Zhu, L. Wen, D. Du, X. Bian, H. Fan, Q. Hu, and H. Ling, *"Detection and Tracking Meet Drones Challenge,"* IEEE TPAMI 2021. `https://github.com/VisDrone/VisDrone-Dataset`
