@@ -76,7 +76,7 @@ Every row below ran through the same `relabel-harness` pipeline at `conf>=0.45` 
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Stage 1 projector vision baseline | 63.4% | 53.7% | 77.4% | 63.2% | 39.3% | 87.2% | 8.22 | 4 |
 | Stage 2 MEVA SFT (`conf>=0.30 + NMS@0.70`) | 60.6% | 48.9% | 79.5% | 65.6% | 46.5% | 84.6% | 10.21 | 2 |
-| Stage 3 SMPO ablation on raw MEVA (`conf>=0.30 + NMS@0.70`) | 56.1% | — | — | — | — | — | — | — |
+| Stage 3 SMPO ablation on raw MEVA (`conf>=0.30 + NMS@0.70`) | 56.1% | n/a | n/a | n/a | n/a | n/a | n/a | n/a |
 | Stage 3b HL SFT (`VAL_80` + VisDrone) | 69.0% | 65.3% | 73.2% | 61.6% | 38.8% | 84.3% | 4.78 | 0 |
 | **Stage 4 Offline GRPO (shipped)** | **69.5%** | **69.5%** | **69.6%** | **60.0%** | **39.9%** | **80.0%** | **3.76** | **0** |
 

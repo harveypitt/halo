@@ -36,8 +36,8 @@ Stage 4 Offline GRPO runs on `4x H200` via Modal (`make -C relabel-harness train
 - White Circle Halo `1.3.1` (`https://github.com/whitecircle/halo`)
 - `nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16` and `nvidia/C-RADIOv4-H` (NVIDIA Open Model License)
 - Vision-grafting prior art that inspired this pipeline: [TNG Technology Consulting](https://huggingface.co/blog/tngtech/making-nvidia-nemotron-35-lightning-see) and [engram-ae/Nemotron-3.5-Lightning-Omni-30B-A3B-GGUF](https://huggingface.co/engram-ae/Nemotron-3.5-Lightning-Omni-30B-A3B-GGUF)
-- **MEVA** (CC BY 4.0, Kitware / IARPA DIVA) — Corona et al., *"MEVA: A Large-Scale Multiview, Multimodal Video Dataset for Activity Detection,"* IEEE/CVF WACV 2021 (`https://mevadata.org`)
-- **VisDrone-DET** (CC BY-NC-SA 3.0, AISKYEYE Team) — Zhu et al., *"Detection and Tracking Meet Drones Challenge,"* IEEE TPAMI 2021 (`https://github.com/VisDrone/VisDrone-Dataset`)
+- **MEVA** (CC BY 4.0, Kitware / IARPA DIVA): Corona et al., *"MEVA: A Large-Scale Multiview, Multimodal Video Dataset for Activity Detection,"* IEEE/CVF WACV 2021 (`https://mevadata.org`)
+- **VisDrone-DET** (CC BY-NC-SA 3.0, AISKYEYE Team): Zhu et al., *"Detection and Tracking Meet Drones Challenge,"* IEEE TPAMI 2021 (`https://github.com/VisDrone/VisDrone-Dataset`)
 
 ## Limits
 

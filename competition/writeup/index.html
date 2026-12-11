@@ -511,7 +511,7 @@
     <p class="eyebrow">White Circle Halo Competition · Team lead: @harveypitt · Tracks: ft-nemotron &amp; ft-hf (Partner: Modal)</p>
     <h1>An autonomous teacher for <span class="accent">sovereign CCTV</span> vision models.</h1>
     <p class="lede">
-      Edge security detectors like RT-DETR fire dozens of false alarms per frame on shadows, signs, and duplicate boxes—but sensitive security footage often cannot leave on-premise infrastructure for cloud APIs or external labellers. Using <b>White Circle Halo 1.3.1</b> on Modal, we post-trained two open-weight VLM families inside our deterministic <code>relabel-harness</code>: grafting <code>C-RADIOv4-H</code> onto text-only <b>Nemotron 3.5 Lightning 30B-A3B</b> (<code>ft-nemotron</code>) through four SFT + Offline GRPO stages, and fine-tuning <b>Qwen3.6-35B-A3B</b> + <b>Qwen3-VL-4B</b> (<code>ft-hf</code>). On 116 untouched frames from six unseen MEVA cameras, Relabel lifts F1 from <b>63.4% to 72.5%</b> (<code>Qwen3.6-35B</code>) and <b>69.5%</b> (grafted <code>Nemotron 3.5</code>), cutting false positives by more than half with <b>0 empty-frame false alarms</b>.
+      Edge security detectors like RT-DETR fire dozens of false alarms per frame on shadows, signs, and duplicate boxes, but sensitive security footage often cannot leave on-premise infrastructure for cloud APIs or external labellers. Using <b>White Circle Halo 1.3.1</b> on Modal, we post-trained two open-weight VLM families inside our deterministic <code>relabel-harness</code>: grafting <code>C-RADIOv4-H</code> onto text-only <b>Nemotron 3.5 Lightning 30B-A3B</b> (<code>ft-nemotron</code>) through four SFT + Offline GRPO stages, and fine-tuning <b>Qwen3.6-35B-A3B</b> + <b>Qwen3-VL-4B</b> (<code>ft-hf</code>). On 116 untouched frames from six unseen MEVA cameras, Relabel lifts F1 from <b>63.4% to 72.5%</b> (<code>Qwen3.6-35B</code>) and <b>69.5%</b> (grafted <code>Nemotron 3.5</code>), cutting false positives by more than half with <b>0 empty-frame false alarms</b>.
     </p>
 
     <div class="hero-bars" role="img" aria-label="Held-out TEST_116 F1 comparison at conf>=0.45 with class-wise NMS@0.70">
@@ -553,9 +553,9 @@
   <!-- PART 1: PROBLEM -->
   <section id="problem" class="block">
     <p class="kicker">Part 1 · Context</p>
-    <h2>Why CCTV auto-labelling fails out of the box—and why autonomy matters</h2>
+    <h2>Why CCTV auto-labelling fails out of the box, and why autonomy matters</h2>
     <p>
-      Physical security teams run small edge object detectors like RT-DETR to flag people and vehicles across dozens of fixed overhead cameras. Out of the box, generic detectors fire constantly on site-specific clutter—swaying trees, shadows, reflections, signs, and duplicate overlapping boxes. That noise creates operator alert fatigue and makes raw detector drafts useless as training data. Making an edge detector accurate requires fine-tuning it on footage from the actual cameras being monitored.
+      Physical security teams run small edge object detectors like RT-DETR to flag people and vehicles across dozens of fixed overhead cameras. Out of the box, generic detectors fire constantly on site-specific clutter: swaying trees, shadows, reflections, signs, and duplicate overlapping boxes. That noise creates operator alert fatigue and makes raw detector drafts useless as training data. Making an edge detector accurate requires fine-tuning it on footage from the actual cameras being monitored.
     </p>
     <p>
       Hand-labelling that footage hits a <b>data-sovereignty wall</b>. Security video from commercial depots, offices, and public venues often cannot leave on-premise or sovereign infrastructure to be sent to third-party cloud VLM APIs or external annotation vendors. Running an open-weight VLM locally to autonomously review detector proposals solves both problems: footage stays inside the customer's boundary, and every site gets clean, camera-specific labels without manual frame-by-frame review.
@@ -617,7 +617,7 @@
         <div class="fp-seg" style="width:12.3%;background:#1f6f43" title="Pure background false alarms: 155">155 BG</div>
       </div>
       <div class="fp-legend">
-        <span><i class="fp-dot" style="background:#b8421b"></i><b>424 (33.9%)</b> Duplicate boxes on matched objects — cleared by <code>NMS@0.70</code></span>
+        <span><i class="fp-dot" style="background:#b8421b"></i><b>424 (33.9%)</b> Duplicate boxes on matched objects (cleared by <code>NMS@0.70</code>)</span>
         <span><i class="fp-dot" style="background:#5c5b50"></i><b>667 (53.3%)</b> Shifted same-class boxes (IoU 0.15–0.49)</span>
         <span><i class="fp-dot" style="background:#2563eb"></i><b>6 (0.5%)</b> Class swaps</span>
         <span><i class="fp-dot" style="background:#1f6f43"></i><b>155 (12.4%)</b> Pure background FPs (<code>1.34/frame</code>, down 85% from RT-DETR's <code>1,045</code>)</span>
@@ -630,14 +630,14 @@
     <p class="kicker">Part 3 · Track ft-nemotron</p>
     <h2>Teaching blind Nemotron 3.5 Lightning to see and judge CCTV in four Halo stages</h2>
     <p>
-      <code>nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16</code> ships as a text-only LLM with no vision encoder. Grafting a vision encoder onto it is not a novel approach—we were inspired by <a href="https://huggingface.co/blog/tngtech/making-nvidia-nemotron-35-lightning-see" target="_blank" rel="noopener">TNG Technology Consulting's vision-grafting guide</a> and <a href="https://huggingface.co/engram-ae/Nemotron-3.5-Lightning-Omni-30B-A3B-GGUF" target="_blank" rel="noopener">engram-ae/Nemotron-3.5-Lightning-Omni-30B-A3B-GGUF</a>. Following that pattern, we grafted <code>nvidia/C-RADIOv4-H</code> and ran four native <code>whitehalo==1.3.1</code> stages on <code>4x H200</code> on Modal:
+      <code>nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16</code> ships as a text-only LLM with no vision encoder. Grafting a vision encoder onto it is not a novel approach; we were inspired by <a href="https://huggingface.co/blog/tngtech/making-nvidia-nemotron-35-lightning-see" target="_blank" rel="noopener">TNG Technology Consulting's vision-grafting guide</a> and <a href="https://huggingface.co/engram-ae/Nemotron-3.5-Lightning-Omni-30B-A3B-GGUF" target="_blank" rel="noopener">engram-ae/Nemotron-3.5-Lightning-Omni-30B-A3B-GGUF</a>. Following that pattern, we grafted <code>nvidia/C-RADIOv4-H</code> and ran four native <code>whitehalo==1.3.1</code> stages on <code>4x H200</code> on Modal:
     </p>
 
     <ul class="clean">
-      <li><b>Stage 1 — Projector alignment:</b> Froze the LLM and <code>C-RADIOv4-H</code>, training only the multimodal projector on ~10k COCO, DocVQA, and TextVQA rows. Result on <code>TEST_116</code>: <code>63.4%</code> F1 (passes RT-DETR through unchanged until CCTV post-training).</li>
-      <li><b>Stage 2 &amp; 2b — Unfrozen vision tower + LLM LoRA (<code>r=32</code>):</b> Trained on <code>9,001</code> MEVA CCTV rows, then <code>6,000</code> VisDrone-DET overhead rows + <code>1,000</code> COCO replay rows so the grafted vision tower learns overhead small-object scale.</li>
-      <li><b>Stage 3b — Exhaustive CCTV SFT (<code>6,255</code> rows):</b> Branched directly from Stage 2b (discarding an earlier Stage 3 SMPO ablation on raw MEVA labels that scored <code>56.1%</code> F1 with NMS). Training on <code>3x VAL_80</code> exhaustive crops + <code>1,800</code> VisDrone crops fixed the parked-car bias and jumped <code>TEST_116</code> F1 to <b>69.0%</b> (<code>4.78</code> FP/fr, <code>0</code> EmpFP).</li>
-      <li><b>Stage 4 — Multimodal Offline GRPO (<code>11.8 min</code> on <code>4x H200</code>):</b> Generated <code>K=4</code> on-policy vLLM rollouts per prompt from Stage 3b on <code>VAL_80</code> (<code>3,020</code> rollouts), graded each with a verifiable reward (exact <code>keep</code>/<code>remove</code> F1 + continuous IoU on <code>fix_box</code> + recall-protection penalty), and trained with Halo <code>1.3.1</code>'s <code>scripts/training/grpo/offline.py</code> (DAPO loss, live PEFT KL <code>kl_beta=0.04</code>). Result: <b>69.5% F1</b> at <code>conf≥0.45</code> (<b>67.8%</b> at <code>conf≥0.30</code>, <code>+15.0</code> over Stage 1), precision up <code>+4.2</code> pts to <code>69.5%</code>, and false positives cut another <code>21%</code> to <b>3.76 FP/frame</b>.</li>
+      <li><b>Stage 1 (Projector alignment):</b> Froze the LLM and <code>C-RADIOv4-H</code>, training only the multimodal projector on ~10k COCO, DocVQA, and TextVQA rows. Result on <code>TEST_116</code>: <code>63.4%</code> F1 (passes RT-DETR through unchanged until CCTV post-training).</li>
+      <li><b>Stage 2 &amp; 2b (Unfrozen vision tower + LLM LoRA, <code>r=32</code>):</b> Trained on <code>9,001</code> MEVA CCTV rows, then <code>6,000</code> VisDrone-DET overhead rows + <code>1,000</code> COCO replay rows so the grafted vision tower learns overhead small-object scale.</li>
+      <li><b>Stage 3b (Exhaustive CCTV SFT, <code>6,255</code> rows):</b> Branched directly from Stage 2b (discarding an earlier Stage 3 SMPO ablation on raw MEVA labels that scored <code>56.1%</code> F1 with NMS). Training on <code>3x VAL_80</code> exhaustive crops + <code>1,800</code> VisDrone crops fixed the parked-car bias and jumped <code>TEST_116</code> F1 to <b>69.0%</b> (<code>4.78</code> FP/fr, <code>0</code> EmpFP).</li>
+      <li><b>Stage 4 (Multimodal Offline GRPO, <code>11.8 min</code> on <code>4x H200</code>):</b> Generated <code>K=4</code> on-policy vLLM rollouts per prompt from Stage 3b on <code>VAL_80</code> (<code>3,020</code> rollouts), graded each with a verifiable reward (exact <code>keep</code>/<code>remove</code> F1 + continuous IoU on <code>fix_box</code> + recall-protection penalty), and trained with Halo <code>1.3.1</code>'s <code>scripts/training/grpo/offline.py</code> (DAPO loss, live PEFT KL <code>kl_beta=0.04</code>). Result: <b>69.5% F1</b> at <code>conf≥0.45</code> (<b>67.8%</b> at <code>conf≥0.30</code>, <code>+15.0</code> over Stage 1), precision up <code>+4.2</code> pts to <code>69.5%</code>, and false positives cut another <code>21%</code> to <b>3.76 FP/frame</b>.</li>
     </ul>
 
     <div class="table-wrap">
@@ -657,7 +657,7 @@
         <tbody>
           <tr><td>Stage 1 projector vision baseline</td><td>0.45</td><td>63.4%</td><td>53.7%</td><td>77.4%</td><td>63.2%</td><td>8.22</td><td>4</td></tr>
           <tr><td>Stage 2 MEVA SFT</td><td>0.30</td><td>60.6%</td><td>48.9%</td><td>79.5%</td><td>65.6%</td><td>10.21</td><td>2</td></tr>
-          <tr><td>Stage 3 SMPO ablation (raw MEVA, discarded)</td><td>0.30</td><td>56.1%</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
+          <tr><td>Stage 3 SMPO ablation (raw MEVA, discarded)</td><td>0.30</td><td>56.1%</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td><td>n/a</td></tr>
           <tr><td>Stage 3b HL SFT (`VAL_80` + VisDrone)</td><td>0.45</td><td>69.0%</td><td>65.3%</td><td>73.2%</td><td>61.6%</td><td>4.78</td><td>0</td></tr>
           <tr class="hl"><td>Stage 4 Offline GRPO (shipped `ft-nemotron`)</td><td>0.45</td><td>69.5%</td><td>69.5%</td><td>69.6%</td><td>60.0%</td><td>3.76</td><td>0</td></tr>
         </tbody>
@@ -668,15 +668,15 @@
   <!-- PART 4: QWEN + GRPO OVERFITTING -->
   <section id="qwen" class="block">
     <p class="kicker">Part 4 · Track ft-hf &amp; GRPO Ablation</p>
-    <h2>Qwen3.6-35B hits 72.5% F1—and shows why Offline GRPO overfit 4 cameras</h2>
+    <h2>Qwen3.6-35B hits 72.5% F1, and shows why Offline GRPO overfit 4 cameras</h2>
     <p>
       To give an apples-to-apples comparison on the Hugging Face track, we ran the exact same <code>6,255</code>-row Stage 3b HL SFT dataset and Stage 4 Offline GRPO recipe in <code>whitehalo==1.3.1</code> on two native VLMs: <b><code>Qwen/Qwen3.6-35B-A3B</code></b> (same 30B-class MoE scale as Nemotron) and <b><code>Qwen/Qwen3-VL-4B-Instruct</code></b>.
     </p>
     <p>
-      Stage 3b HL SFT lifted <code>Qwen3.6-35B-A3B</code> to <b>72.5% F1</b> (<code>3.41</code> FP/frame, <code>0</code> empty-frame FPs)—and made it the only model whose <code>fix_box</code> coordinate edits improved both F1 and Person AP50 (<code>46.6%</code> vs <code>39.3%</code> for raw RT-DETR) on unseen cameras. <code>Qwen3-VL-4B</code> jumped <code>+13.0</code> points from <code>54.9%</code> to <b>67.9% F1</b>.
+      Stage 3b HL SFT lifted <code>Qwen3.6-35B-A3B</code> to <b>72.5% F1</b> (<code>3.41</code> FP/frame, <code>0</code> empty-frame FPs), and made it the only model whose <code>fix_box</code> coordinate edits improved both F1 and Person AP50 (<code>46.6%</code> vs <code>39.3%</code> for raw RT-DETR) on unseen cameras. <code>Qwen3-VL-4B</code> jumped <code>+13.0</code> points from <code>54.9%</code> to <b>67.9% F1</b>.
     </p>
     <p>
-      Running Stage 4 Offline GRPO on all three models revealed a sharp structural contrast. Because <code>VAL_80</code> covers only <b>4 cameras</b>, both native Qwen VLMs had already saturated <code>VAL_80</code> during SFT (<code>84.5%</code> F1). Optimizing further with GRPO on rollouts from those same 4 cameras overfit the policy to their specific angles and backgrounds, pulling <code>TEST_116</code> down—whereas Nemotron's grafted vision tower still had decision-boundary headroom after SFT (<code>79.9%</code> VAL), so GRPO lifted both <code>VAL_80</code> and unseen <code>TEST_116</code>:
+      Running Stage 4 Offline GRPO on all three models revealed a sharp structural contrast. Because <code>VAL_80</code> covers only <b>4 cameras</b>, both native Qwen VLMs had already saturated <code>VAL_80</code> during SFT (<code>84.5%</code> F1). Optimizing further with GRPO on rollouts from those same 4 cameras overfit the policy to their specific angles and backgrounds, pulling <code>TEST_116</code> down. Nemotron's grafted vision tower still had decision-boundary headroom after SFT (<code>79.9%</code> VAL), so GRPO lifted both <code>VAL_80</code> and unseen <code>TEST_116</code>:
     </p>
 
     <div class="div-grid">
@@ -769,16 +769,16 @@
 
     <h3 class="sub-h">Third-party models, datasets, and prior art</h3>
     <ul class="clean">
-      <li><b>White Circle Halo <code>1.3.1</code></b> (<code>base_commit: f46dfdbb0bd1217101ed308fd449485d0602d01e</code>, <a href="https://github.com/whitecircle/halo" target="_blank" rel="noopener">whitecircle/halo</a>) — SFT and multimodal Offline GRPO training framework.</li>
+      <li><b>White Circle Halo <code>1.3.1</code>:</b> SFT and multimodal Offline GRPO training framework (<code>base_commit: f46dfdbb0bd1217101ed308fd449485d0602d01e</code>, <a href="https://github.com/whitecircle/halo" target="_blank" rel="noopener">whitecircle/halo</a>).</li>
       <li><b>Base models:</b> <code>nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16</code> &amp; <code>nvidia/C-RADIOv4-H</code> (NVIDIA Open Model License); <code>Qwen/Qwen3.6-35B-A3B</code> &amp; <code>Qwen/Qwen3-VL-4B-Instruct</code> (Apache 2.0); RT-DETR (<code>rtdetr_r50vd</code>) + ByteTrack.</li>
       <li><b>Vision-grafting prior art:</b> <a href="https://huggingface.co/blog/tngtech/making-nvidia-nemotron-35-lightning-see" target="_blank" rel="noopener">TNG Technology Consulting</a> and <a href="https://huggingface.co/engram-ae/Nemotron-3.5-Lightning-Omni-30B-A3B-GGUF" target="_blank" rel="noopener">engram-ae/Nemotron-3.5-Lightning-Omni-30B-A3B-GGUF</a>.</li>
-      <li><b>MEVA (Multiview Extended Video with Activities)</b> — Licensed under <b>CC BY 4.0</b> (Kitware / IARPA DIVA). K. Corona, K. Osterdahl, R. Collins, and A. Hoogs, <em>"MEVA: A Large-Scale Multiview, Multimodal Video Dataset for Activity Detection,"</em> IEEE/CVF WACV 2021. <a href="https://mevadata.org" target="_blank" rel="noopener">mevadata.org</a></li>
-      <li><b>VisDrone-DET</b> — Licensed under <b>CC BY-NC-SA 3.0</b> (AISKYEYE Team, Tianjin University, non-commercial academic/research use). P. Zhu, L. Wen, D. Du, X. Bian, H. Fan, Q. Hu, and H. Ling, <em>"Detection and Tracking Meet Drones Challenge,"</em> IEEE TPAMI 2021. <a href="https://github.com/VisDrone/VisDrone-Dataset" target="_blank" rel="noopener">VisDrone-Dataset</a></li>
+      <li><b>MEVA (Multiview Extended Video with Activities):</b> Licensed under <b>CC BY 4.0</b> (Kitware / IARPA DIVA). K. Corona, K. Osterdahl, R. Collins, and A. Hoogs, <em>"MEVA: A Large-Scale Multiview, Multimodal Video Dataset for Activity Detection,"</em> IEEE/CVF WACV 2021. <a href="https://mevadata.org" target="_blank" rel="noopener">mevadata.org</a></li>
+      <li><b>VisDrone-DET:</b> Licensed under <b>CC BY-NC-SA 3.0</b> (AISKYEYE Team, Tianjin University, non-commercial academic/research use). P. Zhu, L. Wen, D. Du, X. Bian, H. Fan, Q. Hu, and H. Ling, <em>"Detection and Tracking Meet Drones Challenge,"</em> IEEE TPAMI 2021. <a href="https://github.com/VisDrone/VisDrone-Dataset" target="_blank" rel="noopener">VisDrone-Dataset</a></li>
     </ul>
 
     <h3 class="sub-h">Limitations and what next</h3>
     <ul class="clean">
-      <li><b>Constrained by 196 hand-labelled frames:</b> Our biggest bottleneck was having only 196 exhaustively hand-labelled CCTV frames total—80 across 4 training cameras (<code>VAL_80</code>) and 116 across 6 unseen cameras (<code>TEST_116</code>). Because even 80 frames across 4 cameras drove +4.0 to +13.0 F1 gains on completely unseen cameras (and set the overfitting ceiling for Qwen GRPO), we hypothesise that scaling to thousands of exhaustively labelled frames across dozens of sites, weather conditions, and night/IR feeds could unlock much larger gains from both SFT and verifiable-reward GRPO.</li>
+      <li><b>Constrained by 196 hand-labelled frames:</b> Our biggest bottleneck was having only 196 exhaustively hand-labelled CCTV frames total: 80 across 4 training cameras (<code>VAL_80</code>) and 116 across 6 unseen cameras (<code>TEST_116</code>). Because even 80 frames across 4 cameras drove +4.0 to +13.0 F1 gains on completely unseen cameras (and set the overfitting ceiling for Qwen GRPO), we hypothesise that scaling to thousands of exhaustively labelled frames across dozens of sites, weather conditions, and night/IR feeds could unlock much larger gains from both SFT and verifiable-reward GRPO.</li>
       <li><b>Grafted Nemotron box tightening &amp; trade-offs:</b> Grafted <code>C-RADIOv4-H</code> <code>fix_box</code> coordinates remain noisier than RT-DETR native boxes on unseen cameras (<code>60.7%</code> vs <code>67.8%</code> at <code>conf≥0.30</code>), so Nemotron runs in <code>remove-only + NMS@0.70</code> mode; Vehicle AP50 moved <code>84.3% → 80.0%</code> under GRPO in exchange for <code>+4.2</code> precision and <code>−21%</code> FPs.</li>
       <li><b>Repeats &amp; commercial licensing:</b> All <code>TEST_116</code> numbers are single greedy runs (<code>temperature=0.0</code>, <code>repeats=1</code>). Commercial deployments should replace the CC BY-NC-SA 3.0 VisDrone overhead replay subset with commercially licensed overhead data.</li>
     </ul>
